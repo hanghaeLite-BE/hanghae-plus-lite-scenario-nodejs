@@ -1,9 +1,10 @@
 import { Controller, Inject, Req } from '@nestjs/common';
 import { Post } from '@nestjs/common';
 import { Body } from '@nestjs/common';
-import { UseGuards } from '@nestjs/common';
+import { UseGuards, UseInterceptors } from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation } from '@nestjs/swagger';
 import { Request } from 'express';
+import { DistributedLockInterceptor } from 'src/common/interceptors/distributed-lock.interceptor';
 import { AuthGuard } from '../../auth/application/services/auth.guard';
 import { ITokenService } from '../application/services/interfaces/itoken.service';
 import { ReservationService } from '../application/services/reservation.service';
@@ -48,6 +49,7 @@ export class ReservationController {
 
 	// 예약 요청 -> 대기열 토큰 삭제, 임시 결제 토큰 발급 (TTL 5분)
 	@Post('/new')
+	@UseInterceptors(DistributedLockInterceptor)
 	@ApiOperation({ summary: '예약 요청' })
 	@ApiOkResponse({ type: ReserveResponseDto, description: '예약 요청 성공' })
 	async reserve(

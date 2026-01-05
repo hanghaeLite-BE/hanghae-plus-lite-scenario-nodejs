@@ -3,6 +3,7 @@ import { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-pr
 import { Global, Module } from '@nestjs/common';
 import { Redis } from 'ioredis';
 import { ClsModule } from 'nestjs-cls';
+import { RedisLockService } from './services/redis-lock.service';
 import { PrismaService } from './services/prisma.service';
 import { RedisService } from './services/redis/redis.service';
 import { REDIS_CLIENT } from './utils/constants';
@@ -37,7 +38,8 @@ import { REDIS_CLIENT } from './utils/constants';
 			},
 		},
 		RedisService,
+		RedisLockService,
 	],
-	exports: [PrismaService, RedisService],
+	exports: [PrismaService, RedisService, RedisLockService],
 })
 export class CommonModule {}

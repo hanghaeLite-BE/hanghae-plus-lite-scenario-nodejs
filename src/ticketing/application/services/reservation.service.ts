@@ -1,6 +1,7 @@
 import { TransactionHost, Transactional } from '@nestjs-cls/transactional';
 import { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-prisma';
 import { ConflictException, Inject, Injectable } from '@nestjs/common';
+import { DistributedLock } from 'src/common/decorators/distributed-lock.decorator';
 import { SEAT_LOCK_TTL } from 'src/common/utils/constants';
 import { EXPIRE_QUEUE_NAME } from 'src/common/utils/redis-keys';
 import { PaymentService } from 'src/payment/application/services/payment.service';
@@ -33,11 +34,13 @@ export class ReservationService {
 		private readonly queueProducer: QueueProducer,
 	) {}
 
+	@DistributedLock((args) => `seat:${args[1]}`, 3000)
 	async temporaryReserve(
 		userId: number,
 		seatId: number,
 		queueToken: string,
 	): Promise<ReserveResponseDto> {
+		// 분산락이 이미 획득된 상태로 이 메서드가 실행됨
 		// token verify
 		const isValidToken = await this.queueTokenService.verifyToken(
 			userId,
@@ -47,32 +50,26 @@ export class ReservationService {
 			throw new Error('Invalid queue token');
 		}
 
-		// set Redis lock, val = queueToken
-		// const acquired = await this.seatLockService.lockSeat(seatId, queueToken);
-		// if (!acquired) {
-		// 	throw new ConflictException('ALREADY_RESERVED');
-		// }
-
 		// if success, issue payment token - set Redis
 		const { token: paymentToken } = await this.paymentTokenService.createToken({
 			userId,
 			seatId,
 		});
 
-		// domain logic
-		const seat = await this.seatRepository.findOne(seatId);
-		seat.setReserved();
-		const reservation = new Reservation({
-			userId,
-			seatId: seat.id,
-			purchasePrice: seat.price,
-		});
+		// 트랜잭션 시작
+		const newReservation = await this.txHost.withTransaction(async () => {
+			// domain logic
+			const seat = await this.seatRepository.findOne(seatId);
+			seat.setReserved();
+			const reservation = new Reservation({
+				userId,
+				seatId: seat.id,
+				purchasePrice: seat.price,
+			});
 
-		// transaction
-		const newReservation = await this._reserveWithPessimisticLock(
-			seat,
-			reservation,
-		);
+			// transaction
+			return await this._reserveWithPessimisticLock(seat, reservation);
+		});
 
 		// 5분뒤 만료 작업을 큐에 추가
 		await this.queueProducer.addJob(

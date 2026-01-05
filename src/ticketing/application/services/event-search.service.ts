@@ -1,10 +1,13 @@
 import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import { RedisService } from 'src/common/services/redis/redis.service';
 import {
 	ConcertSchduleResponseDto,
 	ConcertSeatResponseDto,
 } from '../../controllers/dtos/response.dto';
 import { Concert } from '../domain/models/concert';
+import { ConcertSchedule } from '../domain/models/concert-schedule';
 import { IConcertRepository } from '../domain/repositories/iconcert.repository';
+import { Seat } from '../domain/models/seat';
 import { ITokenService } from './interfaces/itoken.service';
 
 @Injectable()
@@ -14,6 +17,7 @@ export class EventSearchService {
 		private readonly concertRepository: IConcertRepository,
 		@Inject('QueueTokenService')
 		private readonly tokenService: ITokenService,
+		private readonly redisService: RedisService,
 	) {}
 
 	async getConcerts(): Promise<Concert[]> {
@@ -33,8 +37,15 @@ export class EventSearchService {
 			throw new BadRequestException('Invalid token');
 		}
 
+		const cacheKey = `schedule:${concertId}`;
+		const cached = await this.redisService.get(cacheKey);
+
+		if (cached) {
+			return JSON.parse(cached);
+		}
+
 		const schedules = await this.concertRepository.findSchedules(concertId);
-		return {
+		const response = {
 			schedules: schedules.map((schedule) => ({
 				id: schedule.id,
 				basePrice: schedule.basePrice,
@@ -43,6 +54,11 @@ export class EventSearchService {
 				isSoldOut: schedule.isSoldOut,
 			})),
 		};
+
+		// TTL 5분으로 캐싱
+		await this.redisService.set(cacheKey, JSON.stringify(response), 300);
+
+		return response;
 	}
 
 	async getSeats(
@@ -58,8 +74,15 @@ export class EventSearchService {
 			throw new BadRequestException('Invalid token');
 		}
 
+		const cacheKey = `seat:${scheduleId}`;
+		const cached = await this.redisService.get(cacheKey);
+
+		if (cached) {
+			return JSON.parse(cached);
+		}
+
 		const seats = await this.concertRepository.findSeats(scheduleId);
-		return {
+		const response = {
 			seats: seats.map((seat) => ({
 				id: seat.id,
 				number: seat.number,
@@ -68,5 +91,10 @@ export class EventSearchService {
 				status: seat.status,
 			})),
 		};
+
+		// TTL 5분으로 캐싱
+		await this.redisService.set(cacheKey, JSON.stringify(response), 300);
+
+		return response;
 	}
 }

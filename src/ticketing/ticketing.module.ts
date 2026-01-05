@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { DistributedLockInterceptor } from 'src/common/interceptors/distributed-lock.interceptor';
 import { PaymentModule } from '../payment/payment.module';
 import { EventSearchService } from './application/services/event-search.service';
 import { PaymentTokenService } from './application/services/payment-token.service';
@@ -18,6 +19,7 @@ import { SeatPrismaRepository } from './infrastructure/persistence/seat.prisma.r
 		EventSearchService,
 		ReservationService,
 		SeatLockService,
+		DistributedLockInterceptor,
 		{ provide: 'QueueTokenService', useClass: QueueTokenService },
 		{ provide: 'PaymentTokenService', useClass: PaymentTokenService },
 		{ provide: 'IConcertRepository', useClass: ConcertPrismaRepository },
