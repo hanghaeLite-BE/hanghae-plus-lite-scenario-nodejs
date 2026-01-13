@@ -1,32 +1,21 @@
-import { Controller, Get, Query } from '@nestjs/common';
-import { RedisService } from 'src/common/services/redis/redis.service';
+import { Controller, Get, Inject, Query } from '@nestjs/common';
+import { IRankingRepository } from '../application/domain/repositories/iranking.repository';
 
 @Controller('rankings')
 export class RankingController {
-	constructor(private readonly redisService: RedisService) {}
+	constructor(
+		@Inject('IRankingRepository')
+		private readonly rankingRepository: IRankingRepository,
+	) {}
 
 	/**
-	 * [아쉬운 사례]
-	 * - 컨트롤러에서 직접 RedisService를 주입받아 사용함 (계층 분리 부족)
-	 * - "concert:ranking"이라는 하드코딩된 단일 키 사용
-	 * - TTL이나 필터 조건이 없음
+	 * [좋은 사례]
+	 * - 추상화된 Repository(Port)를 사용하여 계층 분리 준수
+	 * - 비즈니스 요구사항에 맞는 랭킹 조회
 	 */
 	@Get('concerts')
 	async getRanking(@Query('limit') limit = 10) {
-		const rawRanking = await this.redisService.zrevrangeWithScores(
-			'concert:ranking',
-			0,
-			limit - 1,
-		);
-
-		const result = [];
-		for (let i = 0; i < rawRanking.length; i += 2) {
-			result.push({
-				concertId: rawRanking[i],
-				score: Number.parseFloat(rawRanking[i + 1]),
-			});
-		}
-
+		const result = await this.rankingRepository.getRanking(limit);
 		return result;
 	}
 }

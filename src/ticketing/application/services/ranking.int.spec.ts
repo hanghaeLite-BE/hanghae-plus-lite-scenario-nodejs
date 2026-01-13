@@ -21,12 +21,16 @@ import { QueueTokenService } from './queue-token.service';
 import { ReservationService } from './reservation.service';
 import { SeatLockService } from './seat-lock.service';
 
-describe('Ranking Integration Test (Bad Case)', () => {
+import { PaymentService } from 'src/payment/application/services/payment.service';
+import { RankingRedisRepository } from '../../infrastructure/persistence/ranking.redis.repository';
+
+describe('Ranking Integration Test (Good Case)', () => {
 	let reservationService: ReservationService;
 	let userRepository: IUserRepository;
 	let concertRepository: IConcertRepository;
 	let seatRepository: ISeatRepository;
 	let queueTokenService: QueueTokenService;
+	let paymentService: PaymentService;
 	let redisService: RedisService;
 
 	beforeAll(async () => {
@@ -45,6 +49,10 @@ describe('Ranking Integration Test (Bad Case)', () => {
 				{
 					provide: 'IReservationRepository',
 					useClass: ReservationPrismaRepository,
+				},
+				{
+					provide: 'IRankingRepository',
+					useClass: RankingRedisRepository,
 				},
 				{
 					provide: 'QueueTokenService',
@@ -69,43 +77,62 @@ describe('Ranking Integration Test (Bad Case)', () => {
 		concertRepository = module.get<IConcertRepository>('IConcertRepository');
 		seatRepository = module.get<ISeatRepository>('ISeatRepository');
 		queueTokenService = module.get<QueueTokenService>('QueueTokenService');
+		paymentService = module.get<PaymentService>(PaymentService);
 		redisService = module.get<RedisService>(RedisService);
 	});
 
 	beforeEach(async () => {
-		await redisService.delete('concert:ranking');
+		await redisService.flushDb();
 	});
 
-	it('[아쉬운 사례] 예약 성공 시 랭킹 점수가 단순 증가해야 한다', async () => {
-		// given
-		const user = await TestDataFactory.createUser(userRepository);
+	it('[좋은 사례] 매진 시점에만 랭킹에 반영되며, 동시 요청에도 1번만 기록되어야 한다', async () => {
 		const concert = await TestDataFactory.createConcert(concertRepository);
 		const schedule = await TestDataFactory.createSchedule(
 			concert.id,
 			concertRepository,
 		);
+		// 좌석 2개 생성 (빠른 매진 테스트를 위해 최소 수량)
 		const seat1 = await TestDataFactory.createSeat(schedule.id, seatRepository);
 		const seat2 = await TestDataFactory.createSeat(schedule.id, seatRepository);
 
-		const { token } = await queueTokenService.createToken({
-			userId: user.id,
-			concertId: concert.id,
-		});
+		const processPayment = async () => {
+			const user = await TestDataFactory.createUser(userRepository);
+			const { token: qToken } = await queueTokenService.createToken({
+				userId: user.id,
+				concertId: concert.id,
+			});
+			await paymentService.charge(user.id, 100000);
 
-		// when
-		await reservationService.temporaryReserve(user.id, seat1.id, token);
-		await reservationService.temporaryReserve(user.id, seat2.id, token);
+			// 예약 및 결제
+			const seat =
+				(await seatRepository.findOne(seat1.id)).status === 0 ? seat1 : seat2;
+			const { reservationId, paymentToken } =
+				await reservationService.temporaryReserve(user.id, seat.id, qToken);
+			await reservationService.confirmReservation(
+				user.id,
+				reservationId,
+				paymentToken,
+			);
+		};
+
+		// 두 명의 유저가 동시에 결제 확정 시도 (매진 상황 유도)
+		await Promise.all([processPayment(), processPayment()]);
 
 		// then
+		const salesKey = `concert:${concert.id}:sales`;
+		const soldCount = await redisService.hget(salesKey, 'soldCount');
+		expect(soldCount).toBe('2');
+
+		const soldOutAt = await redisService.get(`${salesKey}:soldOutAt`);
+		expect(soldOutAt).toBeDefined();
+
 		const ranking = await redisService.zrevrangeWithScores(
-			'concert:ranking',
+			'ranking:soldout_speed',
 			0,
 			10,
 		);
-		// rawRanking: [member1, score1, member2, score2, ...]
-		const scoreIndex = ranking.indexOf(String(schedule.id)) + 1;
-		const score = Number.parseFloat(ranking[scoreIndex]);
-
-		expect(score).toBe(2);
+		// concertId가 1개 존재해야 함
+		const concertOccurrences = ranking.filter((m) => m === String(concert.id));
+		expect(concertOccurrences.length).toBe(1);
 	});
 });

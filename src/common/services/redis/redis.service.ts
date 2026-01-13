@@ -96,6 +96,29 @@ export class RedisService implements OnApplicationShutdown {
 		return this.client.zrevrange(key, start, stop, 'WITHSCORES');
 	}
 
+	async zadd(key: string, score: number, member: string): Promise<number | string> {
+		return this.client.zadd(key, score, member);
+	}
+
+	async setNx(key: string, value: string, ttl?: number): Promise<boolean> {
+		const result = ttl
+			? await this.client.set(key, value, 'EX', ttl, 'NX')
+			: await this.client.set(key, value, 'NX');
+		return result === 'OK';
+	}
+
+	async hset(key: string, field: string, value: string): Promise<number> {
+		return this.client.hset(key, field, value);
+	}
+
+	async hget(key: string, field: string): Promise<string | null> {
+		return this.client.hget(key, field);
+	}
+
+	async expire(key: string, seconds: number): Promise<number> {
+		return this.client.expire(key, seconds);
+	}
+
 	async flushDb(): Promise<boolean> {
 		const result = await this.client.flushdb();
 		return result === 'OK';
