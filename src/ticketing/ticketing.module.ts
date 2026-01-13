@@ -7,6 +7,7 @@ import { QueueTokenService } from './application/services/queue-token.service';
 import { ReservationService } from './application/services/reservation.service';
 import { SeatLockService } from './application/services/seat-lock.service';
 import { EventSearchController } from './controllers/event-search.controller';
+import { RankingController } from './controllers/ranking.controller';
 import { ReservationController } from './controllers/reservation.controller';
 import { QueueProducer } from './infrastructure/external/queue-producer.service';
 import { ConcertPrismaRepository } from './infrastructure/persistence/concert.prisma.repository';
@@ -30,7 +31,11 @@ import { SeatPrismaRepository } from './infrastructure/persistence/seat.prisma.r
 		},
 		QueueProducer,
 	],
-	controllers: [EventSearchController, ReservationController],
+	controllers: [
+		EventSearchController,
+		ReservationController,
+		RankingController,
+	],
 	exports: [
 		SeatLockService,
 		{

@@ -84,6 +84,18 @@ export class RedisService implements OnApplicationShutdown {
 		return this.client.ttl(key);
 	}
 
+	async zincrby(key: string, increment: number, member: string): Promise<string> {
+		return this.client.zincrby(key, increment, member);
+	}
+
+	async zrevrangeWithScores(
+		key: string,
+		start: number,
+		stop: number,
+	): Promise<string[]> {
+		return this.client.zrevrange(key, start, stop, 'WITHSCORES');
+	}
+
 	async flushDb(): Promise<boolean> {
 		const result = await this.client.flushdb();
 		return result === 'OK';

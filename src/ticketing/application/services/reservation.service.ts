@@ -2,6 +2,7 @@ import { TransactionHost, Transactional } from '@nestjs-cls/transactional';
 import { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-prisma';
 import { ConflictException, Inject, Injectable } from '@nestjs/common';
 import { DistributedLock } from 'src/common/decorators/distributed-lock.decorator';
+import { RedisService } from 'src/common/services/redis/redis.service';
 import { SEAT_LOCK_TTL } from 'src/common/utils/constants';
 import { EXPIRE_QUEUE_NAME } from 'src/common/utils/redis-keys';
 import { PaymentService } from 'src/payment/application/services/payment.service';
@@ -32,6 +33,7 @@ export class ReservationService {
 		private readonly paymentService: PaymentService,
 		private readonly txHost: TransactionHost<TransactionalAdapterPrisma>,
 		private readonly queueProducer: QueueProducer,
+		private readonly redisService: RedisService,
 	) {}
 
 	@DistributedLock((args) => `seat:${args[1]}`, 3000)
@@ -70,6 +72,15 @@ export class ReservationService {
 			// transaction
 			return await this._reserveWithPessimisticLock(seat, reservation);
 		});
+
+		/**
+		 * [아쉬운 사례]
+		 * - 예약 성공 시 랭킹 업데이트를 위해 Redis 직접 호출 (결합도 높음)
+		 * - 콘서트 ID를 가져오기 위해 조회가 필요하나, 여기서는 단순화를 위해 scheduleId를 랭킹 키 멤버로 사용 (지표 애매함)
+		 * - 여기서는 랭킹의 지표를 "예약 시도 횟수" 정도로 취급
+		 */
+		const seat = await this.seatRepository.findOne(seatId);
+		await this.redisService.zincrby('concert:ranking', 1, String(seat.scheduleId));
 
 		// 5분뒤 만료 작업을 큐에 추가
 		await this.queueProducer.addJob(
