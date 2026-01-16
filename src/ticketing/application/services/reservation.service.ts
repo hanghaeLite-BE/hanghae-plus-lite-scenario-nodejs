@@ -7,6 +7,7 @@ import { SEAT_LOCK_TTL } from 'src/common/utils/constants';
 import { EXPIRE_QUEUE_NAME } from 'src/common/utils/redis-keys';
 import { PaymentService } from 'src/payment/application/services/payment.service';
 import { QueueProducer } from 'src/ticketing/infrastructure/external/queue-producer.service';
+import { DataPlatformClient } from 'src/ticketing/infrastructure/external/data-platform-client.service';
 import {
 	PaymentResponseDto,
 	ReserveResponseDto,
@@ -39,6 +40,7 @@ export class ReservationService {
 		private readonly paymentService: PaymentService,
 		private readonly txHost: TransactionHost<TransactionalAdapterPrisma>,
 		private readonly queueProducer: QueueProducer,
+		private readonly dataPlatformClient: DataPlatformClient,
 	) {}
 
 	@DistributedLock((args) => `seat:${args[1]}`, 3000)
@@ -163,6 +165,20 @@ export class ReservationService {
 
 			// 결제 모듈 호출
 			await this.paymentService.use(userId, reservation.purchasePrice);
+
+			// [STEP 8 - 아쉬운 사례] 트랜잭션 내부에서 외부 API 호출
+			// 문제점:
+			// 1. 네트워크 지연으로 인해 전체 트랜잭션 시간이 길어짐
+			// 2. 외부 API 실패 시 이미 차감된 포인트까지 롤백되는 상황 초래
+			// 3. 도메인 로직과 인프라 로직이 혼재됨
+			await this.dataPlatformClient.postReservationEvent({
+				reservationId: updatedReservation.id,
+				userId,
+				scheduleId: seat.scheduleId,
+				seatId: seat.id,
+				paidAmount: updatedReservation.purchasePrice,
+				occurredAt: new Date(),
+			});
 
 			return updatedReservation;
 		});

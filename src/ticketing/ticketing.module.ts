@@ -9,7 +9,9 @@ import { SeatLockService } from './application/services/seat-lock.service';
 import { EventSearchController } from './controllers/event-search.controller';
 import { RankingController } from './controllers/ranking.controller';
 import { ReservationController } from './controllers/reservation.controller';
+import { MockDataPlatformController } from './controllers/mock-data-platform.controller';
 import { QueueProducer } from './infrastructure/external/queue-producer.service';
+import { DataPlatformClient } from './infrastructure/external/data-platform-client.service';
 import { ConcertPrismaRepository } from './infrastructure/persistence/concert.prisma.repository';
 import { RankingRedisRepository } from './infrastructure/persistence/ranking.redis.repository';
 import { ReservationPrismaRepository } from './infrastructure/persistence/reservation.prisma.repository';
@@ -32,11 +34,13 @@ import { SeatPrismaRepository } from './infrastructure/persistence/seat.prisma.r
 		},
 		{ provide: 'IRankingRepository', useClass: RankingRedisRepository },
 		QueueProducer,
+		DataPlatformClient,
 	],
 	controllers: [
 		EventSearchController,
 		ReservationController,
 		RankingController,
+		MockDataPlatformController,
 	],
 	exports: [
 		SeatLockService,
