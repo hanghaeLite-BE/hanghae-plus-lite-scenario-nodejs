@@ -1,13 +1,15 @@
 import { TransactionHost, Transactional } from '@nestjs-cls/transactional';
 import { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-prisma';
-import { ConflictException, Inject, Injectable } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, Logger } from '@nestjs/common';
+import { v4 as uuidv4 } from 'uuid';
 import { DistributedLock } from 'src/common/decorators/distributed-lock.decorator';
+import { DomainEventBus } from 'src/common/services/domain-event.bus';
 import { RedisService } from 'src/common/services/redis/redis.service';
 import { SEAT_LOCK_TTL } from 'src/common/utils/constants';
 import { EXPIRE_QUEUE_NAME } from 'src/common/utils/redis-keys';
 import { PaymentService } from 'src/payment/application/services/payment.service';
 import { QueueProducer } from 'src/ticketing/infrastructure/external/queue-producer.service';
-import { DataPlatformClient } from 'src/ticketing/infrastructure/external/data-platform-client.service';
+import { ReservationCompletedEvent } from '../domain/events/reservation-completed.event';
 import {
 	PaymentResponseDto,
 	ReserveResponseDto,
@@ -23,6 +25,8 @@ import { SeatLockService } from './seat-lock.service';
 
 @Injectable()
 export class ReservationService {
+	private readonly logger = new Logger(ReservationService.name);
+
 	constructor(
 		@Inject('ISeatRepository')
 		private readonly seatRepository: ISeatRepository,
@@ -40,7 +44,7 @@ export class ReservationService {
 		private readonly paymentService: PaymentService,
 		private readonly txHost: TransactionHost<TransactionalAdapterPrisma>,
 		private readonly queueProducer: QueueProducer,
-		private readonly dataPlatformClient: DataPlatformClient,
+		private readonly domainEventBus: DomainEventBus,
 	) {}
 
 	@DistributedLock((args) => `seat:${args[1]}`, 3000)
@@ -143,7 +147,20 @@ export class ReservationService {
 			throw new Error('Invalid payment token');
 		}
 
-		// 좌석 최종 배정
+		/**
+		 * [STEP 8 - 좋은 사례: Application Event]
+		 * 트랜잭션 커밋 후 이벤트 발행
+		 *
+		 * 흐름:
+		 * 1. 트랜잭션 실행: 예약 상태/좌석/포인트 변경 + 이벤트 발행 준비
+		 * 2. 트랜잭션 커밋 성공
+		 * 3. 커밋 이후: eventBus.publishAll()로 데이터 플랫폼에 전송
+		 *
+		 * 장점:
+		 * - 롤백되면 이벤트가 발행되지 않음 (데이터 손실 방지)
+		 * - 외부 API 실패가 도메인 트랜잭션에 영향을 주지 않음
+		 * - 트랜잭션과 외부 호출이 명확히 분리됨
+		 */
 		const updatedReservation = await this.txHost.withTransaction(async () => {
 			// 예약상태 변경
 			const reservation =
@@ -166,22 +183,27 @@ export class ReservationService {
 			// 결제 모듈 호출
 			await this.paymentService.use(userId, reservation.purchasePrice);
 
-			// [STEP 8 - 아쉬운 사례] 트랜잭션 내부에서 외부 API 호출
-			// 문제점:
-			// 1. 네트워크 지연으로 인해 전체 트랜잭션 시간이 길어짐
-			// 2. 외부 API 실패 시 이미 차감된 포인트까지 롤백되는 상황 초래
-			// 3. 도메인 로직과 인프라 로직이 혼재됨
-			await this.dataPlatformClient.postReservationEvent({
-				reservationId: updatedReservation.id,
+			// ✨ [좋은 사례] 트랜잭션 내부에서는 이벤트 생성 및 등록만 한다
+			// 실제 외부 API 호출은 트랜잭션 커밋 이후에 발생한다
+			const reservationCompletedEvent = new ReservationCompletedEvent(
+				uuidv4(), // eventId
+				updatedReservation.id,
 				userId,
-				scheduleId: seat.scheduleId,
-				seatId: seat.id,
-				paidAmount: updatedReservation.purchasePrice,
-				occurredAt: new Date(),
-			});
+				seat.scheduleId,
+				seat.id,
+				updatedReservation.purchasePrice,
+				new Date(),
+			);
+
+			// 나중에 발행할 이벤트로 등록 (아직 발행하지 않음)
+			this.domainEventBus.addEventToPublish(reservationCompletedEvent);
 
 			return updatedReservation;
 		});
+
+		// ✨ [좋은 사례] 트랜잭션 커밋 성공 후 이벤트 발행
+		// 롤백되었다면 여기에 도달하지 않음
+		await this.domainEventBus.publishAll();
 
 		/**
 		 * [좋은 사례: 랭킹 시스템 연동]
@@ -190,24 +212,22 @@ export class ReservationService {
 		 * - 비동기 오버헤드를 고려하여 우선 동기 호출하되, 랭킹 업데이트 로직 내에서 멱등성 보장
 		 */
 		const seat = await this.seatRepository.findOne(updatedReservation.seatId);
-		const schedules = await this.concertRepository.findSchedules(seat.scheduleId); // 실제로는 scheduleRepository 등이 필요하나 구조상 concertRepo에서 scheduleId를 넘겨 조회 가능하다고 가정 (findSchedules interface 참고)
+		const schedules = await this.concertRepository.findSchedules(seat.scheduleId);
 		const schedule = schedules.find((s) => s.id === seat.scheduleId);
-		
+
 		// DB에서 확정 판매량을 직접 조회하여 정확한 매진 판별
 		const reservations = await this.reservationRepository.findAll();
 		const confirmedCount = reservations.filter(
-			(r) => r.seatId && 
-			r.status === ReservationStatus.CONFIRMED && 
-			// 원래는 scheduleId별로 필터링해야하나 단순화를 위해 seatId를 통해 유추
-			// 실제 구현에서는 repository에 confirmedCountByScheduleId 등을 두는 것이 좋음
-			true 
+			(r) =>
+				r.seatId &&
+				r.status === ReservationStatus.CONFIRMED &&
+				true,
 		).length;
-		
-		// 여기서는 성능보다 정합성과 흐름을 보여주는것이 목적이므로 repository를 통해 넘겨줌
+
 		await this.rankingRepository.updateSalesInfo(
 			schedule.concertId,
 			schedule.totalSeats,
-			confirmedCount
+			confirmedCount,
 		);
 
 		await this.paymentTokenService.deleteToken(paymentToken);

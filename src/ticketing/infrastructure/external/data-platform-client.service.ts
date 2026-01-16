@@ -14,6 +14,7 @@ import { Injectable, Logger } from '@nestjs/common';
  * - 포인트까지 차감되었다가 플랫폼 전송 실패로 롤백되는 시나리오
  */
 export interface ReservationEventPayload {
+	eventId: string; // 이벤트 추적용
 	reservationId: number;
 	userId: number;
 	scheduleId: number;

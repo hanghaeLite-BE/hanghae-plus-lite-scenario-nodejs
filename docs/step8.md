@@ -1,285 +1,296 @@
-# STEP 8: Application Event - 아쉬운 사례
+# STEP 8: Application Event - 좋은 사례 (개선된 구현)
 
 ## 📌 목표
 
-콘서트 예약 서비스에서 **예약 확정 시점에 실시간 예약정보**를 외부 데이터 플랫폼으로 전송합니다.
+콘서트 예약 서비스에서 **예약 확정 시점에 실시간 예약정보**를 외부 데이터 플랫폼으로 전송하되,  
+**이벤트 기반 아키텍처를 활용하여 트랜잭션과 관심사를 분리**합니다.
 
 ---
 
-## 🎯 구현 시나리오
+## 🎯 개선된 흐름 (Application Event Pattern)
 
-### 흐름
-
+### Before (아쉬운 사례)
 ```
-1. 사용자가 예약 확정을 요청
-2. 예약 확정 트랜잭션 수행:
-   - 예약 상태를 PENDING → CONFIRMED로 변경
-   - 좌석 상태를 RESERVED → SOLD로 변경
-   - 포인트 차감
-   ➡️ [NEW] 데이터 플랫폼으로 예약 이벤트 전송 (HTTP 호출)
-3. 외부 데이터 플랫폼이 이벤트를 수신 & 저장
-4. 응답 반환
+예약 확정 요청
+  ↓
+[트랜잭션 시작]
+  ├─ 예약 상태 변경
+  ├─ 좌석 상태 변경
+  ├─ 포인트 차감
+  └─ ❌ 데이터 플랫폼 API 호출 (외부 의존성, 네트워크 리스크)
+  ↓
+[트랜잭션 커밋/롤백]
 ```
 
-### 예약 이벤트 Payload
+**문제점**:
+- API 실패 → 트랜잭션 롤백 가능
+- 또는 조용히 데이터 손실
+- 네트워크 지연이 도메인 로직 성능 저하
 
-```json
-{
-  "reservationId": 123,
-  "userId": 456,
-  "scheduleId": 789,
-  "seatId": 100,
-  "paidAmount": 50000,
-  "occurredAt": "2025-01-16T18:30:00Z"
-}
+### After (좋은 사례)
 ```
+예약 확정 요청
+  ↓
+[트랜잭션 시작]
+  ├─ 예약 상태 변경
+  ├─ 좌석 상태 변경
+  ├─ 포인트 차감
+  └─ ✨ ReservationCompletedEvent 생성 및 등록 (메모리만)
+  ↓
+[트랜잭션 커밋 성공]
+  ↓
+[커밋 이후 - 트랜잭션 외부]
+  └─ EventBus.publishAll()
+      └─ EventHandler 실행
+          └─ 데이터 플랫폼 API 호출
+```
+
+**장점**:
+- ✅ API 실패가 도메인 트랜잭션에 영향 없음
+- ✅ 롤백된 트랜잭션에 대해 외부 호출 발생 안함
+- ✅ 관심사 분리: 도메인 로직 vs 인프라 로직
+- ✅ 느슨한 결합: ReservationService는 DataPlatformClient 모름
 
 ---
 
-## 😕 아쉬운 사례의 문제점
+## 📂 핵심 구현 요소
 
-### 1️⃣ 트랜잭션 내부에서 외부 API 호출
-
-**파일**: `src/ticketing/application/services/reservation.service.ts`
-
-```typescript
-const updatedReservation = await this.txHost.withTransaction(async () => {
-    // 예약 상태 변경
-    // 좌석 상태 변경
-    // 포인트 차감
-    
-    // ❌ 문제: 트랜잭션 내부에서 외부 HTTP 호출!
-    await this.dataPlatformClient.postReservationEvent({
-        reservationId: updatedReservation.id,
-        userId,
-        scheduleId: seat.scheduleId,
-        seatId: seat.id,
-        paidAmount: updatedReservation.purchasePrice,
-        occurredAt: new Date(),
-    });
-    
-    return updatedReservation;
-});
-```
-
-**영향**:
-- 🔴 **네트워크 지연**: 외부 API가 느리면 전체 트랜잭션 시간이 길어짐
-- 🔴 **시간초과 위험**: 5초 타임아웃으로 설정했으나 실제 환경에서는 불충분
-- 🔴 **연쇄 롤백 위험**: 포인트 차감 ✓ → 외부 API 100% 실패 → 전체 롤백
-
-### 2️⃣ 관심사의 혼재
-
-**도메인 로직**과 **인프라 로직**이 한 메서드에 섞여 있음:
+### 1️⃣ Domain Event 정의
+**파일**: `src/ticketing/application/domain/events/reservation-completed.event.ts`
 
 ```typescript
-// 도메인 로직
-reservation.setConfirmed();
-seat.setSold();
-await this.paymentService.use(userId, reservation.purchasePrice);
-
-// ⚠️ 인프라 로직 (데이터 플랫폼 전송)
-await this.dataPlatformClient.postReservationEvent({...});
-```
-
-**영향**:
-- 테스트가 복잡해짐
-- 비즈니스 로직 변경 시 외부 시스템 의존성도 함께 변경됨
-- 재사용성 감소
-
-### 3️⃣ 실패 처리 미흡
-
-DataPlatformClient에서의 에러 처리:
-
-```typescript
-async postReservationEvent(payload: ReservationEventPayload): Promise<void> {
-    try {
-        const response = await fetch(url, {...});
-        
-        if (!response.ok) {
-            // ⚠️ 4xx/5xx도 그냥 경고만 로그
-            this.logger.warn(`Failed to post. Status: ${response.status}`);
-            return; // 예외 던지지 않음 ❌
-        }
-    } catch (error) {
-        // ⚠️ 네트워크 에러도 로그만 출력
-        this.logger.error(`Error posting: ${error.message}`);
-        // 예외 던지지 않음 ❌
-    }
-}
-```
-
-**영향**:
-| 시나리오 | 결과 | 문제 |
-|---------|------|------|
-| API 성공 | ✓ 예약 확정 + 플랫폼 전송 | OK |
-| API 500 에러 | ✓ 예약 확정 + 플랫폼 전송 **안됨** | ❌ 데이터 손실 |
-| 네트워크 타임아웃 | ✓ 예약 확정 + 플랫폼 전송 **안됨** | ❌ 데이터 손실 |
-
----
-
-## 📂 구현 파일
-
-### 1. DataPlatformClient
-**파일**: `src/ticketing/infrastructure/external/data-platform-client.service.ts`
-
-```typescript
-@Injectable()
-export class DataPlatformClient {
-    async postReservationEvent(payload: ReservationEventPayload): Promise<void> {
-        // 외부 HTTP API 호출 (fetch 사용)
-        // - 5초 타임아웃 설정 (짧음)
-        // - 에러 처리: 로그만 출력, 예외 안 던짐
-    }
+export class ReservationCompletedEvent {
+	constructor(
+		readonly eventId: string,           // UUID - 이벤트 추적용
+		readonly reservationId: number,
+		readonly userId: number,
+		readonly concertScheduleId: number,
+		readonly seatId: number,
+		readonly paidAmount: number,
+		readonly occurredAt: Date,
+	) {}
 }
 ```
 
 **특징**:
-- 외부 API를 직접 호출 (네트워크 의존)
-- 타임아웃이 짧음 (5초)
-- 재시도 없음
-- 실패 시 조용히 실패
+- 순수 데이터 객체 (비즈니스 로직 없음)
+- eventId로 중복 전송 방지 가능
+- 불변 (readonly)
 
-### 2. Mock Data Platform Controller
-**파일**: `src/ticketing/controllers/mock-data-platform.controller.ts`
+### 2️⃣ DomainEventBus (이벤트 발행자)
+**파일**: `src/common/services/domain-event.bus.ts`
 
 ```typescript
-@Controller('mock/data-platform')
-export class MockDataPlatformController {
-    @Post('reservations')
-    async postReservation(@Body() payload: ReservationEventPayload) {
-        // 메모리에 이벤트 저장 (테스트용)
-        this.receivedEvents.push(payload);
-        return { success: true, eventId: `evt_${Date.now()}` };
-    }
+@Injectable()
+export class DomainEventBus {
+	// 이벤트를 모았다가 트랜잭션 커밋 후 발행
+	addEventToPublish(event: object): void { ... }
+	async publishAll(): Promise<void> { ... }
+	clearPendingEvents(): void { ... }
+	on(eventName: string, handler: EventHandler): void { ... }
 }
 ```
 
 **역할**:
-- DataPlatformClient의 호출을 수신
-- 메모리에 저장 (테스트 검증용)
-- 실제 외부 API를 시뮬레이션
+- 트랜잭션 컨텍스트 내에서 이벤트 등록 (`addEventToPublish`)
+- 커밋 성공 후 이벤트 발행 (`publishAll`)
+- 핸들러 등록/실행 (`on`)
 
-### 3. ReservationService 수정
+### 3️⃣ Event Handler
+**파일**: `src/ticketing/application/services/reservation-completed.event-handler.ts`
+
+```typescript
+@Injectable()
+export class ReservationCompletedEventHandler {
+	async handle(event: ReservationCompletedEvent): Promise<void> {
+		// 트랜잭션 커밋 이후 실행됨
+		await this.dataPlatformClient.postReservationEvent({
+			eventId: event.eventId,
+			reservationId: event.reservationId,
+			...
+		});
+	}
+}
+```
+
+**특징**:
+- 도메인 로직과 무관
+- 실패 시 로그에 eventId/reservationId 남김
+- DataPlatformClient 의존 (외부 시스템 전담)
+
+### 4️⃣ ReservationService 수정
 **파일**: `src/ticketing/application/services/reservation.service.ts`
 
 ```typescript
 async confirmReservation(...): Promise<PaymentResponseDto> {
-    const updatedReservation = await this.txHost.withTransaction(async () => {
-        // 기존 로직...
-        
-        // ❌ 아쉬운 부분: 트랜잭션 내부에서 외부 API 호출
-        await this.dataPlatformClient.postReservationEvent({
-            reservationId: updatedReservation.id,
-            userId,
-            scheduleId: seat.scheduleId,
-            seatId: seat.id,
-            paidAmount: updatedReservation.purchasePrice,
-            occurredAt: new Date(),
-        });
-        
-        return updatedReservation;
-    });
+	// 1️⃣ 트랜잭션 실행
+	const updatedReservation = await this.txHost.withTransaction(async () => {
+		// 도메인 로직
+		reservation.setConfirmed();
+		seat.setSold();
+		await this.paymentService.use(userId, reservation.purchasePrice);
+
+		// ✨ 이벤트 생성 및 등록 (아직 발행 안함)
+		const reservationCompletedEvent = new ReservationCompletedEvent(
+			uuidv4(),
+			updatedReservation.id,
+			userId,
+			seat.scheduleId,
+			seat.id,
+			updatedReservation.purchasePrice,
+			new Date(),
+		);
+
+		this.domainEventBus.addEventToPublish(reservationCompletedEvent);
+		return updatedReservation;
+	});
+
+	// 2️⃣ 트랜잭션 커밋 후 이벤트 발행
+	// 롤백되었다면 여기에 도달하지 않음
+	await this.domainEventBus.publishAll();
+
+	// 3️⃣ 이후 비즈니스 로직 (랭킹 등)
+	// ...
+
+	return response;
+}
+```
+
+**핵심**:
+- `addEventToPublish()` 트랜잭션 내부 (아직 미발행)
+- `publishAll()` 트랜잭션 외부 (커밋 후 → 롤백 불가)
+
+### 5️⃣ Module 통합
+**파일**: `src/ticketing/ticketing.module.ts`
+
+```typescript
+export class TicketingModule implements OnModuleInit {
+	constructor(
+		private readonly domainEventBus: DomainEventBus,
+		private readonly eventHandler: ReservationCompletedEventHandler,
+	) {}
+
+	onModuleInit() {
+		// 애플리케이션 시작 시 핸들러 등록
+		this.domainEventBus.on(
+			ReservationCompletedEvent.name,
+			(event: ReservationCompletedEvent) =>
+				this.eventHandler.handle(event),
+		);
+	}
 }
 ```
 
 ---
 
-## 🧪 테스트
+## 🧪 테스트 (좋은 사례 검증)
 
-**파일**: `src/ticketing/application/services/reservation.service.step8.e2e.spec.ts`
+**파일**: `src/ticketing/application/services/reservation.service.step8-good.e2e.spec.ts`
 
-### 테스트 케이스
-
-#### 1. Mock Platform 호출 검증
+### ✅ 테스트 케이스 1: 커밋 후 호출
 ```typescript
-it('[아쉬운 사례] 예약 확정 성공 시 mock data platform endpoint가 호출되어야 한다', async () => {
-    // 예약 확정 후
-    // mock platform에서 1건의 이벤트가 수신되었는지 검증
-    const events = mockDataPlatformController.getReceivedEvents();
-    expect(events.length).toBe(1);
-    expect(events[0].reservationId).toBe(reservationId);
+it('[좋은 사례] 예약 확정 성공 시, 트랜잭션 커밋 후 mock platform endpoint가 호출되어야 한다', async () => {
+	// 예약 확정 완료
+	await request(app.getHttpServer())
+		.post('/ticketing/reservation/confirm')
+		.send({ reservationId, paymentToken })
+		.expect(201);
+
+	// 플랫폼에 1건의 이벤트 전송됨
+	const events = mockDataPlatformController.getReceivedEvents();
+	expect(events.length).toBe(1);
+	expect(events[0].reservationId).toBe(reservationId);
 });
 ```
 
-#### 2. Multiple Events 전송
+### ✅ 테스트 케이스 2: 롤백 시 미호출
 ```typescript
-it('[아쉬운 사례] 여러 건의 예약 확정으로 multiple events가 전송된다', async () => {
-    // 2건의 예약 확정
-    // mock platform에서 2건의 이벤트 수신 확인
-    const events = mockDataPlatformController.getReceivedEvents();
-    expect(events.length).toBe(2);
+it('[좋은 사례] 트랜잭션이 롤백되면 platform event가 발생하지 않아야 한다', async () => {
+	// 포인트 부족으로 제약을 만들고 예약 확정 시도
+	// (포인트 차감 실패 → 트랜잭션 롤백)
+
+	// 플랫폼 호출 안됨
+	const events = mockDataPlatformController.getReceivedEvents();
+	expect(events.length).toBe(0);
 });
 ```
 
-#### 3. 타이밍 이슈 (의도했지만 검증 안함)
+### ✅ 테스트 케이스 3: 외부 API 실패가 영향 없음
 ```typescript
-it('[아쉬운 사례] 트랜잭션 내부에서 외부 API 호출이 있으므로 타이밍 이슈 발생 가능', async () => {
-    // 예약 확정 소요 시간 측정
-    // 외부 API 호출로 인한 지연 확인
-    console.log(`예약 확정 소요 시간: ${endTime - startTime}ms`);
+it('[좋은 사례] 플랫폼 전송 실패가 도메인 트랜잭션에 영향을 주지 않는다', async () => {
+	// 예약 확정 요청 (API 실패 가능성 있음)
+	const res = await request(app.getHttpServer())
+		.post('/ticketing/reservation/confirm')
+		.send({ reservationId, paymentToken })
+		.expect(201);
+
+	// 트랜잭션은 커밋됨 (DB 변경 완료)
+	expect(res.body.reservation.status).toBe(1); // CONFIRMED
+
+	// API 호출이 발생했음 (성공이든 실패든)
+	const events = mockDataPlatformController.getReceivedEvents();
+	expect(events.length).toBeGreaterThanOrEqual(1);
 });
-```
-
-### 테스트 실행
-
-```bash
-npm run test:e2e -- --testNamePattern="STEP 8"
-```
-
-또는
-
-```bash
-npm run test -- reservation.service.step8.e2e.spec.ts
 ```
 
 ---
 
-## 📋 Module 등록
+## 🔄 비교: 아쉬운 사례 vs 좋은 사례
 
-**파일**: `src/ticketing/ticketing.module.ts`
+| 항목 | 아쉬운 사례 | 좋은 사례 |
+|------|-----------|---------|
+| **API 호출 시점** | 트랜잭션 내부 | 트랜잭션 외부 (커밋 후) |
+| **롤백 시 API 호출** | 발생 + 데이터 손실 | ✅ 발생 안함 |
+| **API 실패 시 영향** | 전체 트랜잭션 롤백 | ✅ 도메인 로직 무영향 |
+| **관심사 분리** | 혼재 | ✅ 분리 (Handler) |
+| **코드 결합도** | 높음 (직접 의존) | ✅ 낮음 (이벤트 기반) |
 
-```typescript
-@Module({
-    providers: [
-        ReservationService,
-        DataPlatformClient, // ✨ 새로 추가
-        // ...
-    ],
-    controllers: [
-        ReservationController,
-        MockDataPlatformController, // ✨ 새로 추가
-        // ...
-    ],
-})
-export class TicketingModule {}
+---
+
+## 📋 파일 구조
+
+```
+ticketing/
+├── application/
+│   ├── domain/
+│   │   ├── events/
+│   │   │   └── reservation-completed.event.ts  ✨ NEW
+│   │   └── models/
+│   ├── services/
+│   │   ├── reservation.service.ts              🔄 MODIFIED
+│   │   ├── reservation-completed.event-handler.ts  ✨ NEW
+│   │   └── ...
+│   └── ...
+├── infrastructure/
+│   └── external/
+│       └── data-platform-client.service.ts     🔄 MODIFIED
+└── ...
+
+common/
+└── services/
+    ├── domain-event.bus.ts  ✨ NEW
+    └── ...
 ```
 
 ---
 
-## 📝 정리
-
-### STEP 8의 목표
-
-✅ 예약 확정 시 외부 데이터 플랫폼으로 실시간 예약정보 전송
-
-### 아쉬운 사례의 핵심
-
-❌ **트랜잭션 내부에서 외부 API를 직접 호출**
-- 네트워크 의존성 증가
-- 전체 시스템 성능 저하
-- 데이터 손실 위험
-- 코드 복잡도 증가
-
----
-
-## 🚀 실행 방법
+## 🚀 실행 및 테스트
 
 ### 애플리케이션 시작
 ```bash
 npm run dev
 ```
 
-### 예약 확정 API 호출
+### 테스트 실행
+```bash
+# 좋은 사례 테스트
+npm run test -- reservation.service.step8-good.e2e.spec.ts
+
+# 아쉬운 사례 테스트 (비교용)
+npm run test -- reservation.service.step8.e2e.spec.ts
+```
+
+### 예약 확정 API
 ```bash
 curl -X POST http://localhost:3000/ticketing/reservation/confirm \
   -H "Authorization: Bearer ${PAYMENT_TOKEN}" \
@@ -290,9 +301,66 @@ curl -X POST http://localhost:3000/ticketing/reservation/confirm \
   }'
 ```
 
-### Mock Platform 이벤트 확인 (개발용)
-```bash
-# 현재는 메모리에 저장되므로,
-# MockDataPlatformController.getReceivedEvents()로 확인
-# (테스트에서 검증)
+---
+
+## 🔍 구현의 핵심 포인트
+
+### 1. 트랜잭션 커밋 보장
+```typescript
+// 트랜잭션이 성공적으로 커밋되면 여기에 도달
+await this.domainEventBus.publishAll();
 ```
+- 롤백되면 이 라인까지 실행되지 않음
+- 따라서 이벤트도 발행되지 않음
+- 원자성(Atomicity) 보장
+
+### 2. 이벤트 ID (eventId)
+```typescript
+readonly eventId: string  // UUID
+```
+- 이벤트를 추적하고 중복 전송 방지
+- 로그에 남겨 장애 추적 용이
+- STEP 9에서 Idempotency Key로 활용 가능
+
+### 3. 핸들러 실패 처리
+```typescript
+try {
+	await this.dataPlatformClient.postReservationEvent(...);
+} catch (error) {
+	this.logger.error(`EventId: ${event.eventId}, Error: ...`);
+	// 예외 던지지 않음 → 다른 핸들러에 영향 없음
+}
+```
+- 실패해도 로그는 명확하게 남음
+
+### 4. NestJS Module 통합
+```typescript
+export class TicketingModule implements OnModuleInit {
+	onModuleInit() {
+		this.domainEventBus.on(...)  // 앱 시작 시 한번만 등록
+	}
+}
+```
+- Dependency Injection 활용
+- 느슨한 결합
+- 테스트 용이
+
+---
+
+## 🎓 학습 인사이트
+
+### Application Event Pattern의 이점
+- **목적**: 트랜잭션과 외부 시스템 호출 분리
+- **이점**: 원자성(Atomicity) 보장, 느슨한 결합
+- **제약**: 이벤트 순서 보장 안됨
+
+### NestJS에서의 구현 방식
+- `EventEmitter2` 대신 간단한 callback 기반 구현 (경량)
+- `OnModuleInit`으로 애플리케이션 시작 시 핸들러 등록
+- DI를 통한 자동 등록으로 유연성 확보
+
+### 실무 적용 시 고려사항
+- 이벤트 발행 순서 보장 필요 시 → Outbox Pattern
+- 재시도 필요 시 → Dead Letter Queue + Retry Logic
+- 트랜잭션 정합성 필요 시 → Saga Pattern
+- 실시간 처리 필요 시 → Kafka/RabbitMQ 도입

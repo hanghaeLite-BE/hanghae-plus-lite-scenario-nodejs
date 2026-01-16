@@ -9,6 +9,7 @@ import { Body, Controller, Logger, Post } from '@nestjs/common';
  */
 
 export interface ReservationEventPayload {
+	eventId: string;
 	reservationId: number;
 	userId: number;
 	scheduleId: number;

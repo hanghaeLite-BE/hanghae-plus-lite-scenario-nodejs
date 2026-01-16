@@ -3,6 +3,7 @@ import { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-pr
 import { Global, Module } from '@nestjs/common';
 import { Redis } from 'ioredis';
 import { ClsModule } from 'nestjs-cls';
+import { DomainEventBus } from './services/domain-event.bus';
 import { RedisLockService } from './services/redis-lock.service';
 import { PrismaService } from './services/prisma.service';
 import { RedisService } from './services/redis/redis.service';
@@ -24,6 +25,7 @@ import { REDIS_CLIENT } from './utils/constants';
 	controllers: [],
 	providers: [
 		PrismaService,
+		DomainEventBus,
 		{
 			provide: REDIS_CLIENT,
 			useFactory: (): Redis => {
@@ -40,6 +42,6 @@ import { REDIS_CLIENT } from './utils/constants';
 		RedisService,
 		RedisLockService,
 	],
-	exports: [PrismaService, RedisService, RedisLockService],
+	exports: [PrismaService, RedisService, RedisLockService, DomainEventBus],
 })
 export class CommonModule {}

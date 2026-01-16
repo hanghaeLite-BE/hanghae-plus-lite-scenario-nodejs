@@ -1,10 +1,13 @@
-import { Module } from '@nestjs/common';
+import { Module, OnModuleInit } from '@nestjs/common';
 import { DistributedLockInterceptor } from 'src/common/interceptors/distributed-lock.interceptor';
+import { DomainEventBus } from 'src/common/services/domain-event.bus';
 import { PaymentModule } from '../payment/payment.module';
+import { ReservationCompletedEvent } from './application/domain/events/reservation-completed.event';
 import { EventSearchService } from './application/services/event-search.service';
 import { PaymentTokenService } from './application/services/payment-token.service';
 import { QueueTokenService } from './application/services/queue-token.service';
 import { ReservationService } from './application/services/reservation.service';
+import { ReservationCompletedEventHandler } from './application/services/reservation-completed.event-handler';
 import { SeatLockService } from './application/services/seat-lock.service';
 import { EventSearchController } from './controllers/event-search.controller';
 import { RankingController } from './controllers/ranking.controller';
@@ -22,6 +25,7 @@ import { SeatPrismaRepository } from './infrastructure/persistence/seat.prisma.r
 	providers: [
 		EventSearchService,
 		ReservationService,
+		ReservationCompletedEventHandler,
 		SeatLockService,
 		DistributedLockInterceptor,
 		{ provide: 'QueueTokenService', useClass: QueueTokenService },
@@ -54,4 +58,18 @@ import { SeatPrismaRepository } from './infrastructure/persistence/seat.prisma.r
 		},
 	],
 })
-export class TicketingModule {}
+export class TicketingModule implements OnModuleInit {
+	constructor(
+		private readonly domainEventBus: DomainEventBus,
+		private readonly eventHandler: ReservationCompletedEventHandler,
+	) {}
+
+	onModuleInit() {
+		// 이벤트 핸들러 등록
+		this.domainEventBus.on(
+			ReservationCompletedEvent.name,
+			(event: ReservationCompletedEvent) =>
+				this.eventHandler.handle(event),
+		);
+	}
+}
