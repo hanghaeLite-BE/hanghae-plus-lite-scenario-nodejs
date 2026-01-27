@@ -4,6 +4,7 @@
  */
 export enum SeatStatus {
   AVAILABLE = 'AVAILABLE',
+  RESERVED = 'RESERVED',
   SOLD = 'SOLD',
 }
 
@@ -13,6 +14,8 @@ export class Seat {
   seatNumber: string;
   price: number;
   status: SeatStatus;
+  reservedUntil?: Date;
+  reservedByUserId?: number;
   createdAt: Date;
   updatedAt: Date;
 
@@ -24,6 +27,8 @@ export class Seat {
     status: SeatStatus,
     createdAt: Date,
     updatedAt: Date,
+    reservedUntil?: Date,
+    reservedByUserId?: number,
   ) {
     this.id = id;
     this.concertId = concertId;
@@ -32,13 +37,37 @@ export class Seat {
     this.status = status;
     this.createdAt = createdAt;
     this.updatedAt = updatedAt;
+    this.reservedUntil = reservedUntil;
+    this.reservedByUserId = reservedByUserId;
   }
 
   isAvailable(): boolean {
     return this.status === SeatStatus.AVAILABLE;
   }
 
+  isReservedOrExpired(now: Date): boolean {
+    if (this.status === SeatStatus.AVAILABLE) {
+      return false;
+    }
+    if (this.status === SeatStatus.SOLD) {
+      return true;
+    }
+    // RESERVED 상태일 때
+    if (this.reservedUntil && this.reservedUntil < now) {
+      return false; // 만료됨
+    }
+    return true; // 아직 예약 중
+  }
+
+  markAsReserved(userId: number, reservedUntil: Date): void {
+    this.status = SeatStatus.RESERVED;
+    this.reservedByUserId = userId;
+    this.reservedUntil = reservedUntil;
+  }
+
   markAsSold(): void {
     this.status = SeatStatus.SOLD;
+    this.reservedByUserId = undefined;
+    this.reservedUntil = undefined;
   }
 }

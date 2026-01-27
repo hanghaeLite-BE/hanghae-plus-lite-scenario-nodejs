@@ -32,6 +32,7 @@ describe('ReserveAndPayUseCase', () => {
     mockSeatRepository = {
       findById: jest.fn(),
       save: jest.fn(),
+      reserveConditionally: jest.fn(),
     };
 
     mockBalanceRepository = {
