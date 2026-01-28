@@ -1,16 +1,13 @@
 /**
  * 예약/결제 유스케이스
- * 클린 아키텍처의 핵심 비즈니스 로직
+ * STEP5의 아쉬운 구현 (의도적)
  * 
- * 순서:
- * 1. 좌석 조회 및 상태 확인 (AVAILABLE이어야 함)
- * 2. 사용자 잔액 조회 및 확인 (금액이 충분해야 함)
- * 3. 결제 실행
- * 4. 결제 성공 시:
- *    - 잔액 차감 저장
- *    - 좌석 SOLD 상태로 변경 저장
- *    - 예약 기록 생성 저장
- * 5. 결제 실패 시: 아무것도 저장하지 않음
+ * 문제점:
+ * 1. 좌석 중복 예약: 조건부 UPDATE를 사용하지 않고 앱 레이어에서만 체크
+ *    → 읽고(read) 쓰고(write) 사이에 레이스 조건 발생
+ * 2. 잔액 차감: balance를 먼저 읽은 후에 안에서 차감하고 save
+ *    → 동시에 여러 요청이 같은 balance를 읽으면 중복 차감 가능
+ * 3. 조건부 UPDATE 사용 안 함: deductConditionally가 있지만 사용하지 않음
  */
 
 import { ReserveAndPayCommand } from '../dtos/reserve-and-pay.command';
@@ -41,7 +38,8 @@ export class ReserveAndPayUseCase {
       throw new Error(`Seat ${command.seatId} not found`);
     }
 
-    // 2. 좌석 상태 확인: AVAILABLE이어야 함
+    // 2. 좌석 상태 확인: AVAILABLE이어야 함 (앱 레이어 체크만)
+    // 문제: 조건부 UPDATE를 사용하지 않음 → 레이스 조건 발생
     if (!seat.isAvailable()) {
       throw new SeatAlreadyReservedError(command.seatId);
     }
@@ -52,7 +50,8 @@ export class ReserveAndPayUseCase {
       throw new Error(`Balance not found for user ${command.userId}`);
     }
 
-    // 4. 잔액 확인: 충분한지 확인
+    // 4. 잔액 확인: 충분한지 확인 (앱 레이어 체크만)
+    // 문제: 조건부 UPDATE를 사용하지 않음 → 레이스 조건 발생
     if (!balance.hasEnoughBalance(seat.price)) {
       throw new InsufficientBalanceError(balance.amount, seat.price);
     }
@@ -69,11 +68,11 @@ export class ReserveAndPayUseCase {
 
     // 6. 결제 성공 - 상태 변경 시작 (이전 단계에서 실패했으면 여기 도달 안 함)
 
-    // 잔액 차감
+    // 잔액 차감 (일반 save 사용, 낙관적 락이 있지만 예외처리 미흡)
     balance.deduct(seat.price);
     await this.balanceRepository.save(balance);
 
-    // 좌석을 SOLD로 변경
+    // 좌석을 SOLD로 변경 (일반 save 사용, 조건부 UPDATE 안 함)
     seat.markAsSold();
     await this.seatRepository.save(seat);
 
