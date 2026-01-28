@@ -1,14 +1,16 @@
 /**
  * 예약/결제 컨트롤러
  * HTTP 요청/응답 처리
+ * 
+ * STEP6: Facade를 통해 분산락 적용
  */
-import { Controller, Post, Body, Param, BadRequestException } from '@nestjs/common';
-import { ReserveAndPayUseCase } from '../../application/usecases/reserve-and-pay.usecase';
+import { Controller, Post, Body, Param, BadRequestException, ConflictException } from '@nestjs/common';
+import { ReserveAndPayFacade } from '../../application/facades/reserve-and-pay.facade';
 import { ReserveAndPayCommand } from '../../application/dtos/reserve-and-pay.command';
 
 @Controller('concerts')
 export class ReservationController {
-  constructor(private readonly reserveAndPayUseCase: ReserveAndPayUseCase) {}
+  constructor(private readonly reserveAndPayFacade: ReserveAndPayFacade) {}
 
   @Post(':concertId/seats/:seatId/reserve-pay')
   async reserveAndPay(
@@ -23,7 +25,7 @@ export class ReservationController {
         parseInt(seatId, 10),
       );
 
-      const result = await this.reserveAndPayUseCase.execute(command);
+      const result = await this.reserveAndPayFacade.execute(command);
 
       return {
         success: true,
@@ -36,6 +38,13 @@ export class ReservationController {
         },
       };
     } catch (error) {
+      // 분산락 실패는 409 Conflict
+      if (error.message && error.message.includes('being')) {
+        throw new ConflictException({
+          success: false,
+          message: error.message,
+        });
+      }
       throw new BadRequestException({
         success: false,
         message: error.message,
