@@ -5,6 +5,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ReservationController } from './presentation/controllers/reservation.controller';
 import { RankingController } from './presentation/controllers/ranking.controller';
+import { MockDataPlatformController } from './presentation/controllers/mock-data-platform.controller';
 import { ReserveAndPayUseCase } from './application/usecases/reserve-and-pay.usecase';
 import { ReserveAndPayFacade } from './application/facades/reserve-and-pay.facade';
 import { RankingService } from './application/services/ranking.service';
@@ -13,6 +14,7 @@ import { ReservationRepositoryAdapter } from './infrastructure/persistence/typeo
 import { BalanceRepositoryAdapter } from './infrastructure/persistence/typeorm/balance.repository.adapter';
 import { RankingRepositoryAdapter } from './infrastructure/persistence/redis/ranking.repository.adapter';
 import { PaymentGateway } from './infrastructure/payment/payment.gateway';
+import { DataPlatformClient } from './infrastructure/external/data-platform/data-platform.client';
 import { SeatTypeOrmEntity } from './infrastructure/persistence/typeorm/seat.typeorm-entity';
 import { ReservationTypeOrmEntity } from './infrastructure/persistence/typeorm/reservation.typeorm-entity';
 import { BalanceTypeOrmEntity } from './infrastructure/persistence/typeorm/balance.typeorm-entity';
@@ -27,7 +29,7 @@ import { RedisModule } from '../shared/infrastructure/redis/redis.module';
     ]),
     RedisModule,
   ],
-  controllers: [ReservationController, RankingController],
+  controllers: [ReservationController, RankingController, MockDataPlatformController],
   providers: [
     ReserveAndPayUseCase,
     ReserveAndPayFacade,
@@ -37,6 +39,7 @@ import { RedisModule } from '../shared/infrastructure/redis/redis.module';
     BalanceRepositoryAdapter,
     RankingRepositoryAdapter,
     PaymentGateway,
+    DataPlatformClient,
     {
       provide: 'IRankingRepository',
       useClass: RankingRepositoryAdapter,
@@ -48,6 +51,7 @@ import { RedisModule } from '../shared/infrastructure/redis/redis.module';
     ReservationRepositoryAdapter,
     PaymentGateway,
     ReserveAndPayFacade,
+    DataPlatformClient,
     TypeOrmModule,
   ],
 })
