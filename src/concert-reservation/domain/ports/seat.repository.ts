@@ -35,4 +35,16 @@ export interface ISeatRepository {
     reservedUntil: Date,
     now: Date,
   ): Promise<boolean>;
+
+  /**
+   * STEP5: 만료된 예약 좌석을 AVAILABLE로 복구
+   * 스케줄러에서 주기적으로 호출되어 임시 배정을 정리
+   * 
+   * @param now 현재 시각 (시간 제어를 위해 매개변수로 받음)
+   * @returns 복구된 좌석 개수
+   * 
+   * 조건: status='RESERVED' AND reservedUntil <= now
+   * 결과: 이들 좌석을 AVAILABLE로 변경
+   */
+  releaseExpiredReservations(now: Date): Promise<number>;
 }
