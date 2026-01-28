@@ -1,44 +1,28 @@
-# STEP8: Application Event - 일반적인 사례 (개선 전)
+# STEP8: Application Event 패턴 (일반 사례 → 개선 사례)
 
 ## 개요
 
-STEP8은 **"일반적인 사례(개선 전)" 단계**입니다.
+본 문서는 **STEP8**의 두 가지 구현을 다룹니다.
 
-콘서트 예약 서비스에서 예약 확정 시 **데이터 플랫폼**으로 실시간 예약정보를 전송하는 기능을 구현합니다. 하지만 이 단계는 의도적으로 **개선 포인트가 남는 구현**을 제시합니다. STEP9에서 이를 개선하는 과정을 보여주기 위함입니다.
+콘서트 예약 서비스에서 예약 확정 시 **데이터 플랫폼**으로 실시간 예약정보를 전송하는 기능을 구현합니다.
+- **STEP8 (일반 사례)**: 의도적으로 문제점을 남긴 구현 → 트랜잭션 내 외부 호출, 관심사 혼재, 실패 처리 애매
+- **STEP8 (개선 사례)**: Application Event로 개선 → commit 이후 이벤트 발행, 관심사 분리, 플랫폼 호출 독립성
 
-## 필수 요구사항
+## STEP8: 일반적인 사례 (개선 전) 
 
-✅ **구현 범위**
-- DataPlatformClient 생성 (HTTP 기반 외부 API 호출)
-- Mock API 엔드포인트 (POST /mock/data-platform/reservations)
-- 결제 확정 성공 시 플랫폼으로 데이터 전송
-- 기본 통합 테스트
-
-❌ **제외 사항** (STEP9 이후)
-- Kafka / 메시지 큐
-- Outbox / CDC 패턴
-- Saga / 보상 트랜잭션
-- Event Sourcing
-
-## 의도적 문제점들
-
-### 1️⃣ 트랜잭션 내부에서 외부 API 호출
+### 문제점 1️⃣: 트랜잭션 내부에서 외부 API 호출
 
 **코드:**
 ```typescript
-// ReserveAndPayUseCase.ts (line ~102)
+// ReserveAndPayUseCase.execute()
+const savedReservation = await this.reservationRepository.save(reservation);
+
+// 트랜잭션 내부에서 외부 API 호출 ❌
 try {
-  await this.dataPlatformClient.postReservationEvent({
-    reservationId: savedReservation.id,
-    userId: savedReservation.userId,
-    concertId: savedReservation.concertId,
-    seatId: savedReservation.seatId,
-    paidAmount: savedReservation.paidPrice,
-    occurredAt: savedReservation.createdAt,
-  });
+  await this.dataPlatformClient.postReservationEvent({...});
 } catch (error) {
-  console.error('Failed to send reservation event...', error);
-  // 실패해도 무시하고 계속
+  console.error('Failed...', error);
+  // 무시하고 계속
 }
 ```
 
@@ -47,51 +31,35 @@ try {
 - ❌ 플랫폼 API가 느리면 사용자 응답 시간도 느려짐
 - ❌ 결제 확정 핵심 로직과 데이터 전송이 **결합**되어 있음
 
-**STEP9 개선:**
-```typescript
-// Event 발행으로 분리 (비동기 처리)
-eventBus.publish(new ReservationConfirmedEvent(...));
-// UseCase는 즉시 반환
-// EventHandler가 별도의 트랜잭션에서 플랫폼 전송 처리
-```
-
-### 2️⃣ 관심사 혼재
+### 문제점 2️⃣: 관심사 혼재
 
 **현재 구조:**
 ```
-ReserveAndPayUseCase
+ReserveAndPayUseCase.execute()
 ├─ 도메인 로직
 │  ├─ 좌석 확인
 │  ├─ 잔액 확인
 │  ├─ 결제 처리
-│  └─ DB 저장 (좌석, 잔액, 예약)
+│  └─ DB 저장
 │
 └─ 인프라 로직 (섞여 있음) ❌
    ├─ DataPlatformClient 호출
    ├─ Payload 구성
-   └─ 네트워크 에러 처리
+   └─ 네트워크 에러 처리 (무시)
 ```
 
-**STEP9 개선:**
-```
-ReserveAndPayUseCase
-├─ 순수 도메인 로직만
-└─ ReservationConfirmedEvent 발행
+**문제:**
+- ❌ UseCase가 비즈니스 로직 + 플랫폼 전송을 동시에 담당
+- ❌ 테스트 및 유지보수 어려움
 
-EventHandler
-├─ Event 수신
-├─ DataPlatformClient 호출
-└─ 재시도 로직
-```
-
-### 3️⃣ 실패 처리 애매
+### 문제점 3️⃣: 실패 처리 애매
 
 ```typescript
-// 현재: try-catch로 무시
 try {
   await this.dataPlatformClient.postReservationEvent(...);
 } catch (error) {
-  console.error('Failed...');  // 로그만 남기고 무시
+  console.error('Failed...');
+  // 로그만 남기고 무시 (나쁜 패턴)
 }
 ```
 
@@ -99,245 +67,305 @@ try {
 - ❌ 플랫폼 전송 실패를 감지할 수 없음
 - ❌ 데이터 정합성 보장 불가능
 - ❌ 재시도 메커니즘 없음
-- ❌ 모니터링/알림 어려움
 
 | 시나리오 | 결과 |
 |---------|------|
-| 예약 성공 + 플랫폼 전송 성공 | ✅ 완벽 동기화 |
-| 예약 성공 + 플랫폼 전송 실패 | ⚠️ **데이터 불일치** (로그만 남음) |
-| 예약 실패 | ✅ 플랫폼 호출 안 함 |
+| 예약 ✅ + 플랫폼 ✅ | 완벽 동기화 |
+| 예약 ✅ + 플랫폼 ❌ | **데이터 불일치** (로그만 남음) |
+| 예약 ❌ | 플랫폼 호출 안 함 |
 
-**STEP9 개선:**
-```typescript
-// Outbox 패턴으로 보장 전송
-class OutboxEvent {
-  id: string;
-  aggregateId: number;           // reservation.id
-  eventType: string;             // 'ReservationConfirmed'
-  payload: {...};
-  published: boolean;            // 플랫폼 전송 여부
-  createdAt: Date;
-}
+---
 
-// 트랜잭션 내부:
-// 1. 예약 저장
-// 2. OutboxEvent 저장 (같은 트랜잭션)
-// 3. 커밋
-// 4. 별도 프로세스: OutboxEvent 폴링 → 플랫폼 전송 → published = true 업데이트
-// 5. 실패 시 재시도 가능
+## STEP8 (개선 사례): 좋은 사례
+
+### 핵심 개선: Application Event + QueryRunner 기반 트랜잭션
+
+**STEP8 개선의 구조:**
+
+```
+ReservationController
+         ↓
+  ReserveAndPayFacade
+         ↓
+┌─────────────────────────────────────┐
+│ QueryRunner 트랜잭션 시작            │
+├─────────────────────────────────────┤
+│ 1. UseCase.executeWithQueryRunner()  │
+│    (순수 도메인 로직만)              │
+├─────────────────────────────────────┤
+│ 2. queryRunner.commitTransaction()   │
+│    ✅ DB 커밋 완료                   │
+├─────────────────────────────────────┤
+│ 3. eventEmitter.emit(...)            │
+│    (commit 이후에만 실행) ✅          │
+└─────────────────────────────────────┘
+         ↓
+  ReservationEventHandler (@OnEvent)
+         ↓
+  DataPlatformClient.postReservationEvent()
+  (트랜잭션 외부에서 독립적으로 실행)
 ```
 
-## 구현 세부사항
+### 개선 1️⃣: 트랜잭션과 외부 호출 분리
 
-### DataPlatformClient
-
-**파일:** `src/concert-reservation/infrastructure/external/data-platform/data-platform.client.ts`
+**콤밋 이후에만 이벤트 발행:**
 
 ```typescript
-export interface ReservationEventPayload {
-  reservationId: number;
-  userId: number;
-  concertId: number;
-  seatId: number;
-  paidAmount: number;
-  occurredAt: Date;
-}
+// ReserveAndPayFacade.execute()
+const queryRunner = this.dataSource.createQueryRunner();
+await queryRunner.connect();
+await queryRunner.startTransaction();
 
-export interface IDataPlatformClient {
-  postReservationEvent(payload: ReservationEventPayload): Promise<void>;
-}
+try {
+  // DB 작업만 수행 (트랜잭션 내)
+  const result = await this.useCase.executeWithQueryRunner(
+    command,
+    queryRunner,
+  );
 
-export class DataPlatformClient implements IDataPlatformClient {
-  async postReservationEvent(payload: ReservationEventPayload): Promise<void> {
-    const response = await fetch(
-      `${this.baseUrl}/mock/data-platform/reservations`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      },
+  // ✅ 커밋 성공
+  await queryRunner.commitTransaction();
+
+  // ✅ 커밋 이후에만 이벤트 발행
+  this.eventEmitter.emit('reservation.completed', 
+    new ReservationCompletedEvent(...));
+} catch (error) {
+  // 롤백 → 이벤트는 발행되지 않음
+  await queryRunner.rollbackTransaction();
+  throw error;
+} finally {
+  await queryRunner.release();
+}
+```
+
+**효과:**
+- ✅ 네트워크 호출이 트랜잭션 외부 → DB 커밋 시간 단축
+- ✅ 롤백되면 이벤트 자동으로 발행 안 됨 → 데이터 일관성 보장
+- ✅ 플랫폼 전송이 느려도 사용자 응답 빠름
+
+### 개선 2️⃣: 관심사 명확히 분리
+
+**구조:**
+
+```typescript
+// 1. ReserveAndPayUseCase.executeWithQueryRunner()
+// 순수하게 도메인 로직만 수행
+// - 좌석 확인, 잔액 확인, 결제, DB 저장
+// - 외부 API 호출 없음
+// - 이벤트 발행 없음
+
+// 2. ReservationEventHandler
+// 이벤트를 받아서 플랫폼 전송만 담당
+@OnEvent('reservation.completed')
+async handleReservationCompleted(event: ReservationCompletedEvent) {
+  // 플랫폼 전송 로직
+  await this.dataPlatformClient.postReservationEvent({...});
+}
+```
+
+**효과:**
+- ✅ 도메인 로직과 인프라 로직 완벽히 분리
+- ✅ 테스트 및 유지보수 용이
+- ✅ 향후 이벤트 핸들러 추가 쉬움 (예: 알림, 로깅, 분석 등)
+
+### 개선 3️⃣: 실패 처리 명확화
+
+**EventHandler에서 실패 로그:**
+
+```typescript
+@OnEvent('reservation.completed')
+async handleReservationCompleted(event: ReservationCompletedEvent) {
+  try {
+    await this.dataPlatformClient.postReservationEvent({...});
+  } catch (error) {
+    // ✅ eventId와 reservationId 포함 (추적 가능)
+    console.error(
+      `Failed to send event ${event.eventId} for reservation ${event.reservationId}`,
+      error,
     );
-    
-    if (!response.ok) {
-      throw new Error(`Data platform API error: ${response.status}`);
+    // 향후 재시도, 보장전송 등 구현 가능
+  }
+}
+```
+
+**효과:**
+- ✅ DB는 이미 커밋되어 있음 → 데이터 손실 없음
+- ✅ 플랫폼 전송 실패가 도메인 로직에 영향 없음
+- ✅ 추적 가능한 로그로 운영 팀이 모니터링 가능
+
+---
+
+## 핵심 구현: ReservationCompletedEvent
+
+**파일:** `src/concert-reservation/application/events/reservation-completed.event.ts`
+
+```typescript
+export class ReservationCompletedEvent {
+  readonly eventId: string;           // UUID로 고유 식별
+  readonly reservationId: number;
+  readonly userId: number;
+  readonly concertId: number;
+  readonly seatId: number;
+  readonly paidAmount: number;
+  readonly occurredAt: Date;
+  readonly createdAt: Date;
+
+  constructor(
+    reservationId: number,
+    userId: number,
+    concertId: number,
+    seatId: number,
+    paidAmount: number,
+    occurredAt: Date,
+  ) {
+    this.eventId = randomUUID();  // 이벤트 추적 ID
+    this.reservationId = reservationId;
+    // ...
+  }
+}
+```
+
+---
+
+## 핵심 구현: EventHandler
+
+**파일:** `src/concert-reservation/application/events/handlers/reservation.event-handler.ts`
+
+```typescript
+@Injectable()
+export class ReservationEventHandler {
+  constructor(private dataPlatformClient: IDataPlatformClient) {}
+
+  @OnEvent('reservation.completed')
+  async handleReservationCompleted(
+    event: ReservationCompletedEvent,
+  ): Promise<void> {
+    try {
+      console.log(`Processing event ${event.eventId}...`);
+      
+      await this.dataPlatformClient.postReservationEvent({
+        reservationId: event.reservationId,
+        userId: event.userId,
+        concertId: event.concertId,
+        seatId: event.seatId,
+        paidAmount: event.paidAmount,
+        occurredAt: event.occurredAt,
+      });
+
+      console.log(`Event ${event.eventId} sent successfully`);
+    } catch (error) {
+      // 플랫폼 전송 실패해도 도메인은 영향 없음
+      console.error(
+        `Failed to send event ${event.eventId} for reservation ${event.reservationId}`,
+        error,
+      );
     }
   }
 }
 ```
 
-### Mock API 엔드포인트
-
-**파일:** `src/concert-reservation/presentation/controllers/mock-data-platform.controller.ts`
-
-```typescript
-@Controller('mock/data-platform')
-export class MockDataPlatformController {
-  private events: MockReservationEventPayload[] = [];
-
-  @Post('reservations')
-  async receiveReservationEvent(
-    @Body() payload: MockReservationEventPayload,
-  ): Promise<{ success: boolean; message: string }> {
-    this.events.push(payload);
-    console.log('[MockDataPlatform] Received:', payload);
-    return { success: true, message: 'Event stored' };
-  }
-
-  @Post('events/list')
-  async listEvents() {
-    return { count: this.events.length, events: this.events };
-  }
-
-  @Post('events/clear')
-  async clearEvents() {
-    const count = this.events.length;
-    this.events = [];
-    return { success: true, clearedCount: count };
-  }
-}
-```
-
-### 결제 확정 로직 통합
-
-**파일:** `src/concert-reservation/application/usecases/reserve-and-pay.usecase.ts`
-
-결제 성공 후 예약 기록 생성 완료 시점에서 플랫폼으로 데이터 전송:
-
-```typescript
-// 예약 기록 저장 후
-const savedReservation = await this.reservationRepository.save(reservation);
-
-// 플랫폼 전송 (트랜잭션 내부에서 실행)
-try {
-  await this.dataPlatformClient.postReservationEvent({
-    reservationId: savedReservation.id,
-    userId: savedReservation.userId,
-    concertId: savedReservation.concertId,
-    seatId: savedReservation.seatId,
-    paidAmount: savedReservation.paidPrice,
-    occurredAt: savedReservation.createdAt,
-  });
-} catch (error) {
-  console.error('Failed to send event:', error);
-  // STEP8: 문제적 패턴 - 실패해도 무시
-}
-```
+---
 
 ## 테스트
 
+### STEP8 테스트
+
 **파일:** `test/it/step8-data-platform.it.spec.ts`
 
-### TC-STEP8-001: 기본 플랫폼 전송
+- TC-STEP8-001: 기본 플랫폼 전송
+- TC-STEP8-002: 플랫폼 호출 실패 처리 (문제점 드러냄)
+- TC-STEP8-003: 네트워크 지연 (성능 문제)
+- TC-STEP8-004: 관심사 혼재 (구조적 문제)
+- TC-STEP8-005: 롤백 시나리오 (정합성 문제)
+
+**파일:** `test/it/step8-improved-event.it.spec.ts`
+
 ```bash
-✅ 결제 성공 후 데이터 플랫폼이 호출되어야 함
-✅ 전송된 payload는 필수 필드를 포함해야 함
-✅ 여러 건의 예약은 각각 플랫폼으로 전송되어야 함
+TC-STEP8-A: 커밋 이후에만 이벤트 발행/전송
+✅ 결제 확정 성공(커밋) → 플랫폼 호출 1회
+✅ 결제 확정 실패(롤백) → 플랫폼 호출 0회
+
+TC-STEP8-B: 플랫폼 호출 실패가 도메인에 영향 없음
+✅ 플랫폼 500 에러 → DB 커밋은 성공 (정합성 유지)
+
+TC-STEP8-C: 관심사 분리
+✅ UseCase는 도메인 로직만, EventHandler가 플랫폼 전송
+
+TC-STEP8-D: 성능 및 정합성 개선 확인
 ```
 
-### TC-STEP8-002: 플랫폼 호출 실패 처리
-```bash
-⚠️  플랫폼 호출 실패 시에도 예약은 성공 상태 (문제점 드러냄)
-⚠️  플랫폼 호출이 try-catch로 무시되는 패턴 (나쁜 패턴)
-```
-
-### TC-STEP8-003: 성능 문제
-```bash
-⚠️  느린 플랫폼 응답이 트랜잭션 시간을 늘림
-```
-
-### TC-STEP8-004: 관심사 혼재
-```bash
-⚠️  UseCase가 도메인 로직과 플랫폼 전송 로직을 혼재
-```
-
-### TC-STEP8-005: 롤백 시나리오
-```bash
-⚠️  플랫폼 호출 중 장애 시 정합성 보장 불가
-```
-
-## 테스트 실행
+### 테스트 실행
 
 ```bash
-# STEP8 테스트만 실행
+# STEP8 테스트
 npm run test:it -- step8-data-platform.it.spec.ts
 
-# 전체 통합 테스트
+# STEP8 개선 테스트
+npm run test:it -- step8-improved-event.it.spec.ts
+
+# 전체 테스트
 npm run test:it
 ```
 
-## 아키텍처 다이어그램 (STEP8 - 현재)
+---
+
+## 비교표
+
+| 항목 | 문제점 | 개선안 |
+|------|----------------|--------------|
+| **트랜잭션 제어** | UseCase 내 암묵적 | Facade에서 QueryRunner 명시적 |
+| **외부 호출 시점** | 트랜잭션 내부 | commit 이후 |
+| **트랜잭션 시간** | ⚠️ 네트워크 포함 | ✅ DB만 포함 |
+| **롤백 시 이벤트** | ⚠️ 경우에 따라 발행됨 | ✅ 절대 발행 안 됨 |
+| **플랫폼 실패 영향** | ⚠️ 로그만 남음 (추적 불가) | ✅ eventId로 추적 가능 |
+| **관심사 분리** | ❌ 혼재 | ✅ 명확히 분리 |
+| **test 단위** | ⚠️ 도메인+인프라 섞임 | ✅ 도메인과 인프라 분리 가능 |
+| **확장성** | ❌ 새 이벤트 핸들러 추가 어려움 | ✅ 새 핸들러 쉽게 추가 가능 |
+
+---
+
+## STEP8 구현 흐름도
 
 ```
-┌─────────────────────────────────────────┐
-│ ReservationController.reserveAndPay()   │
-└────────────────┬────────────────────────┘
-                 │
-                 ▼
-┌─────────────────────────────────────────┐
-│ ReserveAndPayFacade.execute()           │
-│ (분산락 관리)                           │
-└────────────────┬────────────────────────┘
-                 │
-                 ▼
-┌─────────────────────────────────────────┐
-│ ReserveAndPayUseCase.execute()          │
-├─────────────────────────────────────────┤
-│ 1. 좌석 확인                            │
-│ 2. 잔액 확인                            │
-│ 3. 결제 처리                            │
-│ 4. DB 저장 (좌석, 잔액, 예약)           │
-│ 5. 플랫폼 전송 ❌ (트랜잭션 내)         │
-│    ├─ DataPlatformClient 호출           │
-│    └─ 실패 시 무시 (나쁜 패턴)         │
-└─────────────────┬───────────────────────┘
-                  │
-        ┌─────────┴─────────┐
-        ▼                   ▼
-   [DB 성공]        [플랫폼 전송 시도]
-                          │
-                    ┌─────┴──────┐
-                    ▼            ▼
-              [성공: 동기화]  [실패: 불일치] ⚠️
+[사용자] --request--> [ReservationController]
+                              |
+                              v
+                      [ReserveAndPayFacade]
+                              |
+                ┌─────────────┴──────────────┐
+                v                            v
+        [QueryRunner]              [분산락 매니저]
+        시작 트랜잭션              좌석/잔액 락
+                |
+                v
+        [ReserveAndPayUseCase]
+        .executeWithQueryRunner()
+        (순수 도메인 로직)
+                |
+         ┌──────┴──────┐
+         v             v
+      성공           실패
+     commit        rollback
+        |             |
+        v             v
+    ✅emit()        ❌ no emit
+  reservation.
+   completed
+        |
+        v
+[EventEmitter2]
+        |
+        v
+[ReservationEventHandler]
+  @OnEvent('reservation.completed')
+        |
+        v
+[DataPlatformClient]
+  .postReservationEvent()
+        |
+     ┌──┴──┐
+     v     v
+   성공   실패
+     ✅   위험하지 않음
+        (로그만 남음)
 ```
-
-## STEP9 개선 예고
-
-다음 단계에서 다음과 같이 개선될 예정입니다:
-
-```typescript
-// STEP9: Application Event (개선된 사례)
-
-// 1. 순수 도메인 로직만
-const result = await useCase.execute(command);
-
-// 2. Event 발행
-const event = new ReservationConfirmedEvent(
-  result.reservationId,
-  result.userId,
-  result.concertId,
-  result.seatId,
-  result.paidPrice,
-);
-eventBus.publish(event);
-
-// 3. 별도 Handler에서 처리 (비동기)
-@EventListener(ReservationConfirmedEvent)
-async onReservationConfirmed(event: ReservationConfirmedEvent) {
-  // Outbox 패턴 또는 메시지 큐 활용
-  // 재시도, 모니터링 등 구현
-}
-```
-
-## 요약
-
-| 항목 | STEP8 | STEP9 (예정) |
-|------|-------|-------------|
-| 플랫폼 전송 위치 | 트랜잭션 내부 | Event Handler (별도) |
-| 성능 | ⚠️ 네트워크 지연 영향 | ✅ 비동기 처리 |
-| 정합성 | ⚠️ 보장 불가 | ✅ Outbox/CDC로 보장 |
-| 관심사 분리 | ❌ 혼재 | ✅ 명확히 분리 |
-| 재시도 | ❌ 없음 | ✅ 메커니즘 있음 |
-| 모니터링 | ⚠️ 로그만 | ✅ 이벤트 추적 |
-
-**STEP8의 역할:** 일반적인 (평균적인) 구현의 문제점을 명확히 인식하는 단계
-**STEP9의 목표:** Application Event 패턴으로 위 문제들을 해결하는 단계

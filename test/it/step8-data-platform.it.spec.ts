@@ -273,7 +273,6 @@ describe('STEP8: Data Platform Integration Tests', () => {
       // 3. 재시도 메커니즘 없음
       // 4. 모니터링/알림 어려움
       console.log('⚠️ 개선 필요: 플랫폼 호출 실패를 무시하는 패턴 제거');
-      console.log('   - STEP9에서 Event 기반 아키텍처로 개선 예정');
       console.log('   - Outbox 패턴, CDC, 또는 메시지 큐 도입');
     });
   });
@@ -303,11 +302,8 @@ describe('STEP8: Data Platform Integration Tests', () => {
       console.log(
         `⚠️ Total transaction time: ${elapsed}ms (includes network call)`,
       );
-      console.log('   STEP8 장점: 예약 확정과 플랫폼 전송이 동기적');
-      console.log('   STEP8 단점: 플랫폼이 느리면 예약 응답도 느림');
-      console.log(
-        '   → STEP9에서 Event + 비동기 처리로 분리하여 개선 예정',
-      );
+      console.log('   장점: 예약 확정과 플랫폼 전송이 동기적');
+      console.log('   단점: 플랫폼이 느리면 예약 응답도 느림');
 
       expect(result).toBeDefined();
     });
@@ -384,7 +380,6 @@ describe('STEP8: Data Platform Integration Tests', () => {
       console.log(
         '⚠️ 미해결 문제: 플랫폼 호출 중 장애 시 정합성 보장 불가',
       );
-      console.log('   STEP9: Outbox/CDC 패턴으로 보장전송 메커니즘 도입');
 
       expect(result).toBeDefined();
     });
