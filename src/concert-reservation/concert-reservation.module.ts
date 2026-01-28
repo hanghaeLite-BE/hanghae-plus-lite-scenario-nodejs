@@ -12,6 +12,7 @@ import { PaymentGateway } from './infrastructure/payment/payment.gateway';
 import { SeatTypeOrmEntity } from './infrastructure/persistence/typeorm/seat.typeorm-entity';
 import { ReservationTypeOrmEntity } from './infrastructure/persistence/typeorm/reservation.typeorm-entity';
 import { BalanceTypeOrmEntity } from './infrastructure/persistence/typeorm/balance.typeorm-entity';
+import { SeatExpirationScheduler } from './infrastructure/scheduler/seat-expiration.scheduler';
 
 @Module({
   imports: [
@@ -28,12 +29,14 @@ import { BalanceTypeOrmEntity } from './infrastructure/persistence/typeorm/balan
     ReservationRepositoryAdapter,
     BalanceRepositoryAdapter,
     PaymentGateway,
+    SeatExpirationScheduler,
   ],
   exports: [
     SeatRepositoryAdapter,
     BalanceRepositoryAdapter,
     ReservationRepositoryAdapter,
     PaymentGateway,
+    SeatExpirationScheduler,
     TypeOrmModule,
   ],
 })
