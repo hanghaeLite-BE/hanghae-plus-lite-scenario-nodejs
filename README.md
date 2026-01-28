@@ -42,8 +42,8 @@
 - 모범 사례: https://github.com/hanghaeLite-BE/hanghae-plus-lite-scenario-nodejs/pull/20
 
 ## STEP 08: 이벤트
-- 일반 사례: -
-- 모범 사례: -
+- 일반 사례: https://github.com/hanghaeLite-BE/hanghae-plus-lite-scenario-nodejs/pull/21
+- 모범 사례: https://github.com/hanghaeLite-BE/hanghae-plus-lite-scenario-nodejs/pull/22
 
 ## STEP 09: Kafka
 - 일반 사례: -
