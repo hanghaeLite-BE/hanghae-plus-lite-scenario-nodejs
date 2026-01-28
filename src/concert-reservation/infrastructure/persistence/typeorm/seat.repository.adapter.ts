@@ -91,6 +91,33 @@ export class SeatRepositoryAdapter implements ISeatRepository {
     return result.affected === 1;
   }
 
+  /**
+   * STEP5: 만료된 예약 좌석을 AVAILABLE로 복구
+   * 스케줄러에서 주기적으로 호출되어 임시 배정을 정리
+   * 
+   * RESERVED 상태인데 reservedUntil이 지난 좌석만 복구
+   * SOLD 상태는 건드리지 않음
+   * 
+   * @param now 현재 시각 (시간 제어를 위해 매개변수로 받음)
+   * @returns 복구된 좌석 개수
+   */
+  async releaseExpiredReservations(now: Date): Promise<number> {
+    const result = await this.seatRepository
+      .createQueryBuilder()
+      .update(SeatTypeOrmEntity)
+      .set({
+        status: SeatStatus.AVAILABLE,
+        reservedByUserId: null,
+        reservedUntil: null,
+        updatedAt: new Date(),
+      })
+      .where('status = :reserved', { reserved: SeatStatus.RESERVED })
+      .andWhere('reservedUntil <= :now', { now })
+      .execute();
+
+    return result.affected || 0;
+  }
+
   private toDomain(entity: SeatTypeOrmEntity): Seat {
     return new Seat(
       entity.id,
