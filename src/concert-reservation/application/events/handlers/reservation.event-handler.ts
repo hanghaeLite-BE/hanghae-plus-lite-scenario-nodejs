@@ -7,32 +7,39 @@
  * - 트랜잭션이 커밋된 후에만 호출됨
  * - 관심사 분리: 도메인 로직은 UseCase에 있고, 외부 전송은 여기서만 담당
  * - 실패해도 도메인 트랜잭션에 영향 없음
+ * 
+ * STEP9: Kafka를 이용한 비동기 처리
+ * - 이전: ReservationEventHandler → DataPlatformClient (동기 HTTP 호출)
+ * - 현재: ReservationEventHandler → KafkaProducerService (비동기 메시지 발행)
+ *        → KafkaConsumerService → DataPlatformClient (별도 프로세스)
  */
 
 import { Injectable } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { ReservationCompletedEvent } from '../reservation-completed.event';
-import { IDataPlatformClient } from '../../../infrastructure/external/data-platform/data-platform.client';
-import { ReservationEventPayload } from '../../../infrastructure/external/data-platform/data-platform.client';
+import { KafkaProducerService } from '../../../infrastructure/kafka/kafka-producer.service';
+import { ReservationEventMessage } from '../../../infrastructure/kafka/kafka-producer.service';
 
 @Injectable()
 export class ReservationEventHandler {
-  constructor(private dataPlatformClient: IDataPlatformClient) {}
+  constructor(private kafkaProducerService: KafkaProducerService) {}
 
   /**
    * ReservationCompletedEvent 핸들러
    * 
    * 이 메서드는:
    * 1. 도메인 트랜잭션이 커밋된 "이후"에 호출됨
-   * 2. 비동기로 실행 가능 (NestJS @OnEvent는 기본 동기이지만 async 지원)
-   * 3. 실패해도 도메인 트랜잭션에 영향 없음
+   * 2. 메시지를 Kafka 토픽으로 발행 (빠름, 즉시 반환)
+   * 3. 실제 외부 API 호출은 Consumer가 별도로 처리
+   * 4. 실패해도 도메인 트랜잭션에 영향 없음
    */
   @OnEvent('reservation.completed')
   async handleReservationCompleted(
     event: ReservationCompletedEvent,
   ): Promise<void> {
     try {
-      const payload: ReservationEventPayload = {
+      const message: ReservationEventMessage = {
+        eventId: event.eventId,
         reservationId: event.reservationId,
         userId: event.userId,
         concertId: event.concertId,
@@ -45,21 +52,21 @@ export class ReservationEventHandler {
         `[ReservationEventHandler] Processing event ${event.eventId} for reservation ${event.reservationId}`,
       );
 
-      // 플랫폼으로 데이터 전송
-      // 이 호출이 실패해도 예약은 이미 DB에 커밋되어 있음
-      await this.dataPlatformClient.postReservationEvent(payload);
+      // STEP9: Kafka로 메시지 발행 (즉시 반환)
+      await this.kafkaProducerService.send(message);
 
       console.log(
-        `[ReservationEventHandler] Successfully sent event ${event.eventId} to data platform`,
+        `[ReservationEventHandler] Successfully sent event ${event.eventId} to kafka`,
       );
     } catch (error) {
-      // 좋은 패턴 - 실패 로그에 eventId와 reservationId 포함
-      // 이렇게 하면 운영 팀이 어떤 예약의 플랫폼 전송이 실패했는지 추적 가능
+      // 에러 로깅 - 메시지 발행 실패
+      // STEP9: 일반 사례에서는 여기서 예외를 던짐
+      // (개선 사례에서는 Outbox에 저장하거나 재시도 정책 추가)
       console.error(
-        `[ReservationEventHandler] Failed to send event ${event.eventId} for reservation ${event.reservationId} to data platform:`,
+        `[ReservationEventHandler] Failed to send event ${event.eventId} for reservation ${event.reservationId} to kafka:`,
         error,
       );
-      // 여기서 실패 로그를 기반으로 재시도 구성 가능
+      // 메시지 발행 실패는 로그만 남기고 예약은 이미 DB에 커밋되어 있음
     }
   }
 }
