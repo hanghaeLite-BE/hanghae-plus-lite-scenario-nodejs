@@ -3,6 +3,7 @@
  * 
  * - ReservationEventHandler 등록
  * - EventEmitter2로 비동기 이벤트 처리
+ * - STEP9: Kafka Producer/Consumer 통합
  */
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -23,6 +24,7 @@ import { SeatTypeOrmEntity } from './infrastructure/persistence/typeorm/seat.typ
 import { ReservationTypeOrmEntity } from './infrastructure/persistence/typeorm/reservation.typeorm-entity';
 import { BalanceTypeOrmEntity } from './infrastructure/persistence/typeorm/balance.typeorm-entity';
 import { RedisModule } from '../shared/infrastructure/redis/redis.module';
+import { KafkaModule } from './infrastructure/kafka/kafka.module';
 
 @Module({
   imports: [
@@ -32,6 +34,7 @@ import { RedisModule } from '../shared/infrastructure/redis/redis.module';
       BalanceTypeOrmEntity,
     ]),
     RedisModule,
+    KafkaModule,
   ],
   controllers: [ReservationController, RankingController, MockDataPlatformController],
   providers: [
