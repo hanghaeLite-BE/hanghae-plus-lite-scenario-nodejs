@@ -25,6 +25,7 @@ import { Injectable } from '@nestjs/common';
 import { ReserveAndPayCommand } from '../dtos/reserve-and-pay.command';
 import { ReserveAndPayResult } from '../dtos/reserve-and-pay.result';
 import { ReserveAndPayUseCase } from '../usecases/reserve-and-pay.usecase';
+import { RankingService } from '../services/ranking.service';
 import { DistributedLockManager } from '../../../shared/infrastructure/redis/distributed-lock.manager';
 
 @Injectable()
@@ -33,6 +34,7 @@ export class ReserveAndPayFacade {
 
   constructor(
     private useCase: ReserveAndPayUseCase,
+    private rankingService: RankingService,
     private lockManager: DistributedLockManager,
   ) {}
 
@@ -65,7 +67,18 @@ export class ReserveAndPayFacade {
 
       try {
         // 3. UseCase 호출 (DB 트랜잭션 내 비즈니스 로직)
-        return await this.useCase.execute(command);
+        const result = await this.useCase.execute(command);
+
+        // 4. 예약 성공 후 랭킹 점수 증가
+        // (의도적으로 간단하게 구현 - 에러 발생해도 무시)
+        try {
+          await this.rankingService.recordReservationSuccess(command.concertId);
+        } catch (error) {
+          // 랭킹 집계 실패는 무시 (일반적인 사례의 약점)
+          console.warn(`Failed to record ranking for concert ${command.concertId}:`, error);
+        }
+
+        return result;
       } finally {
         // 4. 잔액 락 해제
         if (balanceLockToken) {
