@@ -1,7 +1,7 @@
 /**
  * Reserve-and-Pay Facade
  * 
- * 분산락을 적용한 예약/결제 파사드
+ * 분산락 + 명시적 트랜잭션 제어 + Application Event 발행
  * 
  * 락 전략:
  * 1. 좌석 락: lock:seat:{concertId}:{seatId}
@@ -13,31 +13,37 @@
  * 
  * TTL: 10초 (결제 게이트웨이 호출 포함)
  * 
- * 흐름:
+ * 트랜잭션 제어 (핵심 개선):
  * 1. 좌석 락 획득
  * 2. 잔액 락 획득
- * 3. UseCase 호출 (DB 비즈니스 로직)
- * 4. 잔액 락 해제
- * 5. 좌석 락 해제
+ * 3. QueryRunner로 트랜잭션 시작
+ * 4. UseCase 호출 (DB 비즈니스 로직만, 이벤트는 없음)
+ * 5. 트랜잭션 커밋 성공
+ * 6. 커밋 이후에만 ReservationCompletedEvent 발행 ✅ (라디오가 요청한 핵심)
+ * 7. 잔액 락 해제
+ * 8. 좌석 락 해제
  */
 
 import { Injectable } from '@nestjs/common';
+import { DataSource, QueryRunner } from 'typeorm';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { ReserveAndPayCommand } from '../dtos/reserve-and-pay.command';
 import { ReserveAndPayResult } from '../dtos/reserve-and-pay.result';
 import { ReserveAndPayUseCase } from '../usecases/reserve-and-pay.usecase';
 import { RankingService } from '../services/ranking.service';
 import { DistributedLockManager } from '../../../shared/infrastructure/redis/distributed-lock.manager';
-import { DataPlatformClient } from '../../infrastructure/external/data-platform/data-platform.client';
+import { ReservationCompletedEvent } from '../events/reservation-completed.event';
 
 @Injectable()
 export class ReserveAndPayFacade {
   private readonly LOCK_TTL_MS = 10000; // 10초
 
   constructor(
+    private dataSource: DataSource,
     private useCase: ReserveAndPayUseCase,
     private rankingService: RankingService,
     private lockManager: DistributedLockManager,
-    private dataPlatformClient: DataPlatformClient,
+    private eventEmitter: EventEmitter2,
   ) {}
 
   async execute(command: ReserveAndPayCommand): Promise<ReserveAndPayResult> {
@@ -51,7 +57,6 @@ export class ReserveAndPayFacade {
       this.LOCK_TTL_MS,
     );
     if (!seatLockToken) {
-      // 락 획득 실패 -> 409 Conflict
       throw new Error('Seat is being reserved by another user');
     }
 
@@ -63,33 +68,73 @@ export class ReserveAndPayFacade {
         this.LOCK_TTL_MS,
       );
       if (!balanceLockToken) {
-        // 락 획득 실패 -> 409 Conflict
         throw new Error('User balance is being updated by another request');
       }
 
       try {
-        // 3. UseCase 호출 (DB 트랜잭션 내 비즈니스 로직)
-        const result = await this.useCase.execute(command);
+        // 3. 명시적 QueryRunner 기반 트랜잭션 제어
+        // 핵심: commit 이후에만 eventEmitter.emit() 실행
+        const queryRunner = this.dataSource.createQueryRunner();
+        await queryRunner.connect();
+        await queryRunner.startTransaction();
 
-        // 4. 결제 성공 후 랭킹 시스템 업데이트 (DB truth 기반)
+        let result: ReserveAndPayResult;
+        let completedEvent: ReservationCompletedEvent | null = null;
+
+        try {
+          // 4. UseCase 호출 (QueryRunner로 트랜잭션 내에서 DB 작업만)
+          result = await this.useCase.executeWithQueryRunner(
+            command,
+            queryRunner,
+          );
+
+          // 5. 트랜잭션 커밋
+          await queryRunner.commitTransaction();
+
+          // 6. 커밋 이후에만 이벤트 생성 및 발행 ✅
+          // 롤백되었다면 이 코드는 실행되지 않음
+          completedEvent = new ReservationCompletedEvent(
+            result.reservationId,
+            result.userId,
+            result.concertId,
+            result.seatId,
+            result.paidPrice,
+            new Date(),
+          );
+
+          console.log(
+            `[ReserveAndPayFacade] Transaction committed. Emitting event ${completedEvent.eventId} for reservation ${result.reservationId}`,
+          );
+
+          // 이벤트 발행 (비동기 EventHandler가 처리)
+          this.eventEmitter.emit('reservation.completed', completedEvent);
+        } catch (error) {
+          // 예외 발생 시 rollback
+          await queryRunner.rollbackTransaction();
+          console.error(
+            `[ReserveAndPayFacade] Transaction rolled back for command:`,
+            command,
+            error,
+          );
+          throw error;
+        } finally {
+          // QueryRunner 정리
+          await queryRunner.release();
+        }
+
+        // 7. 결제 성공 후 랭킹 시스템 업데이트
         try {
           const now = new Date();
 
-          // 4-1. 판매 시작 시각 기록 (1회만)
+          // 7-1. 판매 시작 시각 기록
           await this.rankingService.recordSalesStartIfAbsent(
             command.concertId,
             now,
           );
 
-          // 4-2. DB에서 현재 좌석 상태 조회
-          // (실제 구현에서는 ConcertService 등에서 확인)
-          // 여기서는 simplified version - 실제로는 좌석 수를 조회해야 함
-          // confirmedCount와 totalCount 비교
-          // 현재 코드베이스에선 직접 조회 불가하므로,
-          // 만약 모든 좌석이 예약되면 -> true로 가정
-          const isSoldOut = false; // TODO: DB 조회 필요
+          // 7-2. 매진 여부 확인 (TODO: 실제 구현 필요)
+          const isSoldOut = false;
           if (isSoldOut) {
-            // 4-3. 매진 기록 + 랭킹 추가 (1회만)
             const salesStartAt = await this.rankingService.getSalesStartAt(
               command.concertId,
             );
@@ -102,7 +147,7 @@ export class ReserveAndPayFacade {
             }
           }
         } catch (error) {
-          // 랭킹 기록 실패는 무시 (비즈니스 로직 실패 아님)
+          // 랭킹 기록 실패는 무시
           console.warn(
             `Failed to record ranking for concert ${command.concertId}:`,
             error,
@@ -111,7 +156,7 @@ export class ReserveAndPayFacade {
 
         return result;
       } finally {
-        // 4. 잔액 락 해제
+        // 8. 잔액 락 해제
         if (balanceLockToken) {
           const released = await this.lockManager.release(
             balanceLockKey,
@@ -123,7 +168,7 @@ export class ReserveAndPayFacade {
         }
       }
     } finally {
-      // 5. 좌석 락 해제
+      // 9. 좌석 락 해제
       if (seatLockToken) {
         const released = await this.lockManager.release(
           seatLockKey,

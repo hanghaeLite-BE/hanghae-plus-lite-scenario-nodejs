@@ -1,5 +1,8 @@
 /**
  * Concert Reservation Module (클린 아키텍처)
+ * 
+ * - ReservationEventHandler 등록
+ * - EventEmitter2로 비동기 이벤트 처리
  */
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -9,6 +12,7 @@ import { MockDataPlatformController } from './presentation/controllers/mock-data
 import { ReserveAndPayUseCase } from './application/usecases/reserve-and-pay.usecase';
 import { ReserveAndPayFacade } from './application/facades/reserve-and-pay.facade';
 import { RankingService } from './application/services/ranking.service';
+import { ReservationEventHandler } from './application/events/handlers/reservation.event-handler';
 import { SeatRepositoryAdapter } from './infrastructure/persistence/typeorm/seat.repository.adapter';
 import { ReservationRepositoryAdapter } from './infrastructure/persistence/typeorm/reservation.repository.adapter';
 import { BalanceRepositoryAdapter } from './infrastructure/persistence/typeorm/balance.repository.adapter';
@@ -34,6 +38,7 @@ import { RedisModule } from '../shared/infrastructure/redis/redis.module';
     ReserveAndPayUseCase,
     ReserveAndPayFacade,
     RankingService,
+    ReservationEventHandler,
     SeatRepositoryAdapter,
     ReservationRepositoryAdapter,
     BalanceRepositoryAdapter,

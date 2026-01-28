@@ -18,6 +18,7 @@
  * - 결과: 플랫폼 전송 실패 시 전체 예약 로직 실패 가능성
  */
 
+import { QueryRunner } from 'typeorm';
 import { ReserveAndPayCommand } from '../dtos/reserve-and-pay.command';
 import { ReserveAndPayResult } from '../dtos/reserve-and-pay.result';
 import { ISeatRepository } from '../../domain/ports/seat.repository';
@@ -38,6 +39,93 @@ export class ReserveAndPayUseCase {
     private dataPlatformClient: IDataPlatformClient,
   ) {}
 
+  /**
+   * 명시적 QueryRunner를 받아 트랜잭션 내에서 실행
+   * 이 메서드는 순수하게 도메인 로직만 수행하고,
+   * 이벤트 발행은 Facade에서 commit 이후에 처리함
+   */
+  async executeWithQueryRunner(
+    command: ReserveAndPayCommand,
+    queryRunner: QueryRunner,
+  ): Promise<ReserveAndPayResult> {
+    // 1. 좌석 조회
+    const seat = await this.seatRepository.findById(
+      command.seatId,
+      command.concertId,
+    );
+    if (!seat) {
+      throw new Error(`Seat ${command.seatId} not found`);
+    }
+
+    // 2. 좌석 상태 확인: AVAILABLE이어야 함
+    if (!seat.isAvailable()) {
+      throw new SeatAlreadyReservedError(command.seatId);
+    }
+
+    // 3. 사용자 잔액 조회
+    const balance = await this.balanceRepository.findByUserId(command.userId);
+    if (!balance) {
+      throw new Error(`Balance not found for user ${command.userId}`);
+    }
+
+    // 4. 잔액 확인: 충분한지 확인
+    if (!balance.hasEnoughBalance(seat.price)) {
+      throw new InsufficientBalanceError(balance.amount, seat.price);
+    }
+
+    // 5. 결제 실행
+    const paymentSuccess = await this.paymentGateway.processPayment(
+      command.seatId,
+      seat.price,
+    );
+
+    if (!paymentSuccess) {
+      throw new Error('Payment failed');
+    }
+
+    // 6. 결제 성공 - 상태 변경 시작
+
+    // 잔액 차감
+    balance.deduct(seat.price);
+    await this.balanceRepository.save(balance);
+
+    // 좌석을 SOLD로 변경
+    seat.markAsSold();
+    await this.seatRepository.save(seat);
+
+    // 예약 기록 생성
+    const reservation = new Reservation(
+      0,
+      command.userId,
+      command.concertId,
+      command.seatId,
+      ReservationStatus.CONFIRMED,
+      seat.price,
+      new Date(),
+      new Date(),
+    );
+    const savedReservation = await this.reservationRepository.save(
+      reservation,
+    );
+
+    // 이벤트 발행은 Facade에서 commit 이후에 처리함
+    // (이 메서드에서는 외부 시스템 호출 없음)
+
+    return new ReserveAndPayResult(
+      savedReservation.id,
+      savedReservation.userId,
+      savedReservation.concertId,
+      savedReservation.seatId,
+      savedReservation.paidPrice,
+    );
+  }
+
+  /**
+   * STEP8: 기존 execute 메서드 (호환성을 위해 유지)
+   * 
+   * STEP8의 "일반적인 사례"에서 사용하던 메서드
+   * 이 메서드는 트랜잭션 내에서 외부 API 호출을 수행함 (문제가 있는 패턴)
+   */
   async execute(command: ReserveAndPayCommand): Promise<ReserveAndPayResult> {
     // 1. 좌석 조회
     const seat = await this.seatRepository.findById(
