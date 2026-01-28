@@ -1,24 +1,30 @@
 /**
- * 랭킹 엔티티
- * 콘서트의 인기도를 나타낸다.
+ * 랭킹 엔티티 (개선 사례)
  * 
- * 주의: 이것은 "일반적인 사례"로, 여러 개선 포인트가 있다.
- * - 지표 정의가 모호함 (단순 카운트만 사용)
- * - 매진 시간 기반 정의 부재
- * - TTL/정리 정책 부재
+ * 지표: "빠른 매진" = 판매 시작부터 매진까지의 시간(duration)
+ * - 짧을수록 상위 랭킹
+ * - 기준: confirmed 상태(결제 확정)
+ * 
+ * 구조:
+ * - concertId: 콘서트 ID
+ * - soldOutDurationMs: 매진에 소요된 시간(ms)
+ * - soldOutAt: 매진 완료 시각
+ * - salesStartAt: 판매 시작 시각
  */
-
 export class Ranking {
   constructor(
     readonly concertId: number,
-    readonly score: number,
+    readonly soldOutDurationMs: number,
+    readonly soldOutAt?: Date,
+    readonly salesStartAt?: Date,
   ) {}
 
   /**
-   * 점수 증가
-   * (일관성 검증 없음 - 개선 단계에서 다룰 예정)
+   * 랭킹 점수 계산
+   * Redis Sorted Set에서는 score가 작을수록 상위다.
+   * (ZRANGE로 조회할 때 오름차순)
    */
-  static incrementScore(current: number): number {
-    return current + 1;
+  getScore(): number {
+    return this.soldOutDurationMs;
   }
 }

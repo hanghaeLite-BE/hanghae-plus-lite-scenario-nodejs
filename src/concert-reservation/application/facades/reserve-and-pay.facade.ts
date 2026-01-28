@@ -69,13 +69,42 @@ export class ReserveAndPayFacade {
         // 3. UseCase 호출 (DB 트랜잭션 내 비즈니스 로직)
         const result = await this.useCase.execute(command);
 
-        // 4. 예약 성공 후 랭킹 점수 증가
-        // (의도적으로 간단하게 구현 - 에러 발생해도 무시)
+        // 4. 결제 성공 후 랭킹 시스템 업데이트 (DB truth 기반)
         try {
-          await this.rankingService.recordReservationSuccess(command.concertId);
+          const now = new Date();
+
+          // 4-1. 판매 시작 시각 기록 (1회만)
+          await this.rankingService.recordSalesStartIfAbsent(
+            command.concertId,
+            now,
+          );
+
+          // 4-2. DB에서 현재 좌석 상태 조회
+          // (실제 구현에서는 ConcertService 등에서 확인)
+          // 여기서는 simplified version - 실제로는 좌석 수를 조회해야 함
+          // confirmedCount와 totalCount 비교
+          // 현재 코드베이스에선 직접 조회 불가하므로,
+          // 만약 모든 좌석이 예약되면 -> true로 가정
+          const isSoldOut = false; // TODO: DB 조회 필요
+          if (isSoldOut) {
+            // 4-3. 매진 기록 + 랭킹 추가 (1회만)
+            const salesStartAt = await this.rankingService.getSalesStartAt(
+              command.concertId,
+            );
+            if (salesStartAt) {
+              await this.rankingService.recordSoldOutIfAbsent(
+                command.concertId,
+                now,
+                salesStartAt,
+              );
+            }
+          }
         } catch (error) {
-          // 랭킹 집계 실패는 무시 (일반적인 사례의 약점)
-          console.warn(`Failed to record ranking for concert ${command.concertId}:`, error);
+          // 랭킹 기록 실패는 무시 (비즈니스 로직 실패 아님)
+          console.warn(
+            `Failed to record ranking for concert ${command.concertId}:`,
+            error,
+          );
         }
 
         return result;

@@ -11,10 +11,10 @@ export class RankingController {
 
   /**
    * GET /rankings/concerts?limit=10
-   * 상위 콘서트 랭킹 조회
+   * 상위 콘서트 랭킹 조회 (빠른 매진 순위)
    * 
    * @param limit 조회할 개수 (기본값: 10)
-   * @returns { concertId, score }[] 형태의 랭킹 배열
+   * @returns { concertId, soldOutDurationMs, soldOutAt }[] 형태의 랭킹 배열
    */
   @Get('concerts')
   async getRankings(@Query('limit') limit?: string) {
@@ -24,7 +24,8 @@ export class RankingController {
     return {
       rankings: rankings.map((ranking) => ({
         concertId: ranking.concertId,
-        score: ranking.score,
+        soldOutDurationMs: ranking.soldOutDurationMs,
+        soldOutAt: ranking.soldOutAt,
       })),
     };
   }
