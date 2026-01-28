@@ -12,6 +12,8 @@ import { PaymentGateway } from './infrastructure/payment/payment.gateway';
 import { SeatTypeOrmEntity } from './infrastructure/persistence/typeorm/seat.typeorm-entity';
 import { ReservationTypeOrmEntity } from './infrastructure/persistence/typeorm/reservation.typeorm-entity';
 import { BalanceTypeOrmEntity } from './infrastructure/persistence/typeorm/balance.typeorm-entity';
+import { RedisLockService } from './infrastructure/lock/redis-lock.service';
+import { RedisCacheService } from './infrastructure/cache/redis-cache.service';
 
 @Module({
   imports: [
@@ -28,12 +30,16 @@ import { BalanceTypeOrmEntity } from './infrastructure/persistence/typeorm/balan
     ReservationRepositoryAdapter,
     BalanceRepositoryAdapter,
     PaymentGateway,
+    RedisLockService,
+    RedisCacheService,
   ],
   exports: [
     SeatRepositoryAdapter,
     BalanceRepositoryAdapter,
     ReservationRepositoryAdapter,
     PaymentGateway,
+    RedisLockService,
+    RedisCacheService,
     TypeOrmModule,
   ],
 })
