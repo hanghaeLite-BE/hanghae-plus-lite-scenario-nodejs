@@ -3,9 +3,11 @@
  * 
  * 예약 완료 이벤트를 Kafka 토픽으로 발행하는 Producer
  * 
- * STEP9: 일반적인 사례 (개선 전)
- * - 메시지 발행만 수행
- * - 멱등성/트랜잭션 처리 없음 (다음 단계에서 개선)
+ * STEP9: 개선된 사례
+ * - Topic: concert.reservation.completed.v1 (버전 포함)
+ * - Key: reservationId (파티션 정렬 목적 + 순서 보장)
+ * - Payload: eventId 포함 (멱등성 추적)
+ * - Headers: eventId (correlation ID)
  */
 
 import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
@@ -28,12 +30,17 @@ export class KafkaProducerService implements OnModuleInit, OnModuleDestroy {
   private producer: Producer;
   private isConnected = false;
 
+  // STEP9 개선: 토픽 이름 상수화 (버전 포함)
+  private readonly TOPIC_RESERVATION_COMPLETED =
+    process.env.KAFKA_TOPIC_RESERVATION_COMPLETED ||
+    'concert.reservation.completed.v1';
+
   constructor() {
     this.kafka = KafkaConfig.createKafkaClient();
     this.producer = this.kafka.producer({
       allowAutoTopicCreation: true,
-      idempotent: false, // STEP9: 일반 사례이므로 멱등성 비활성화
-      transactionalId: undefined, // STEP9: 트랜잭션 미사용
+      idempotent: false,
+      transactionalId: undefined,
       maxInFlightRequests: 5,
     });
   }
@@ -67,6 +74,14 @@ export class KafkaProducerService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * 메시지 발행
+   * 
+   * STEP9 개선사항:
+   * - key: reservationId로 고정 (같은 예약 ID는 같은 파티션 → 순서 보장)
+   * - headers: eventId를 correlation ID로 포함 (멱등성 추적)
+   * - topic: v1 버전 명시
+   */
   async send(
     message: ReservationEventMessage,
   ): Promise<void> {
@@ -74,26 +89,27 @@ export class KafkaProducerService implements OnModuleInit, OnModuleDestroy {
       throw new Error('Producer is not connected');
     }
 
-    const topic =
-      process.env.KAFKA_TOPIC_RESERVATION_COMPLETED ||
-      'concert.reservation.completed';
-
     try {
       console.log(
-        `[KafkaProducerService] Sending message to topic: ${topic}`,
+        `[KafkaProducerService] Sending message to topic: ${this.TOPIC_RESERVATION_COMPLETED}`,
       );
       console.log(
-        `[KafkaProducerService] Message content: ${JSON.stringify(message)}`,
+        `[KafkaProducerService] eventId: ${message.eventId}, reservationId: ${message.reservationId}`,
       );
 
       const result = await this.producer.send({
-        topic,
+        topic: this.TOPIC_RESERVATION_COMPLETED,
         messages: [
           {
-            key: String(message.reservationId), // 같은 reservationId → 같은 파티션 (순서 보장)
+            // STEP9 개선: key를 reservationId로 명확화
+            // → 같은 예약 ID의 메시지는 항상 같은 파티션에 배치
+            // → 파티션 내에서 순서 보장 가능
+            key: String(message.reservationId),
             value: JSON.stringify(message),
             headers: {
-              'correlation-id': message.eventId,
+              // eventId를 correlation-id로 전달
+              // Consumer에서 멱등성 검사 시 사용
+              'event-id': message.eventId,
               'timestamp': Date.now().toString(),
             },
           },
@@ -101,16 +117,13 @@ export class KafkaProducerService implements OnModuleInit, OnModuleDestroy {
       });
 
       console.log(
-        `[KafkaProducerService] Message sent successfully to partition:`,
-        result[0],
+        `[KafkaProducerService] Message sent successfully to partition: ${result[0].partition}`,
       );
     } catch (error) {
       console.error(
         `[KafkaProducerService] Failed to send message to Kafka:`,
         error,
       );
-      // STEP9: 일반 사례 - 발행 실패 시 예외 던짐
-      // (개선 사례에서는 여기서 Outbox에 저장하거나 재시도 로직 추가)
       throw error;
     }
   }
