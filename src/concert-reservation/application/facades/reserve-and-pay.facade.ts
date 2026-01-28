@@ -27,6 +27,7 @@ import { ReserveAndPayResult } from '../dtos/reserve-and-pay.result';
 import { ReserveAndPayUseCase } from '../usecases/reserve-and-pay.usecase';
 import { RankingService } from '../services/ranking.service';
 import { DistributedLockManager } from '../../../shared/infrastructure/redis/distributed-lock.manager';
+import { DataPlatformClient } from '../../infrastructure/external/data-platform/data-platform.client';
 
 @Injectable()
 export class ReserveAndPayFacade {
@@ -36,6 +37,7 @@ export class ReserveAndPayFacade {
     private useCase: ReserveAndPayUseCase,
     private rankingService: RankingService,
     private lockManager: DistributedLockManager,
+    private dataPlatformClient: DataPlatformClient,
   ) {}
 
   async execute(command: ReserveAndPayCommand): Promise<ReserveAndPayResult> {
